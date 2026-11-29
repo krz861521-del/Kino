@@ -1,1135 +1,821 @@
--- =====================================================
--- NOVA HUB — v1.0
--- =====================================================
+--[[ BLR · Auto Dribble v7 · cliente
+	Descubre el remote Dribble, aprende qué estado del personaje cambia al dribblear y lo mantiene
+	re-disparando el remote solo cuando el servidor lo acepta (la animación no se repite).
+	F7 on/off · F9 panel · getgenv().AutoDribbleSettings.report() copia el informe de diagnóstico ]]
 
+-- 1) SERVICIOS, JANITOR Y LOG ---------------------------------------------------------------------
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
-local RunService = game:GetService("RunService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local LP = Players.LocalPlayer
-local PG = LP:WaitForChild("PlayerGui")
-
-local C = {
-    Bg      = Color3.fromRGB(20, 22, 32),
-    Bg2     = Color3.fromRGB(14, 16, 24),
-    Card    = Color3.fromRGB(32, 35, 48),
-    Hover   = Color3.fromRGB(42, 46, 62),
-    Accent  = Color3.fromRGB(130, 105, 255),
-    Accent2 = Color3.fromRGB(90, 180, 255),
-    Text    = Color3.fromRGB(240, 242, 250),
-    Dim     = Color3.fromRGB(150, 155, 175),
-    Green   = Color3.fromRGB(60, 210, 130),
-    Off     = Color3.fromRGB(50, 55, 70),
-    Red     = Color3.fromRGB(235, 85, 105),
-}
-
-local function mk(c, p, parent)
-    local i = Instance.new(c)
-    for k, v in pairs(p or {}) do i[k] = v end
-    if parent then i.Parent = parent end
-    return i
-end
-
-local function corner(p, r) return mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, p) end
-local function stroke(p, col, t) return mk("UIStroke", { Color = col, Thickness = t or 1 }, p) end
-
--- ===== ScreenGuis =====
-local gui = mk("ScreenGui", { Name = "NovaHub", ResetOnSpawn = false, DisplayOrder = 100, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, PG)
-local notifGui = mk("ScreenGui", { Name = "NovaNotif", ResetOnSpawn = false, DisplayOrder = 101 }, PG)
-
--- ===== Notificaciones =====
-local notifBox = mk("Frame", {
-    Size = UDim2.fromOffset(280, 320),
-    Position = UDim2.new(1, -300, 1, -340),
-    BackgroundTransparency = 1,
-}, notifGui)
-mk("UIListLayout", {
-    Padding = UDim.new(0, 6),
-    SortOrder = Enum.SortOrder.LayoutOrder,
-    VerticalAlignment = Enum.VerticalAlignment.Bottom,
-}, notifBox)
-
-local nOrder = 0
-local function notify(text, color)
-    nOrder = nOrder + 1
-    local f = mk("Frame", {
-        Size = UDim2.new(1, 0, 0, 44),
-        BackgroundColor3 = C.Card,
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        LayoutOrder = nOrder,
-    }, notifBox)
-    corner(f, 10)
-    stroke(f, color, 1)
-    local bar = mk("Frame", {
-        Size = UDim2.fromOffset(3, 24),
-        Position = UDim2.new(0, 10, 0.5, -12),
-        BackgroundColor3 = color,
-        BorderSizePixel = 0,
-    }, f)
-    corner(bar, 2)
-    local lbl = mk("TextLabel", {
-        Size = UDim2.new(1, -32, 1, 0),
-        Position = UDim2.fromOffset(22, 0),
-        BackgroundTransparency = 1,
-        Text = text,
-        Font = Enum.Font.GothamMedium,
-        TextSize = 13,
-        TextColor3 = C.Text,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTransparency = 1,
-    }, f)
-
-    TweenService:Create(f, TweenInfo.new(0.25), { BackgroundTransparency = 0.05 }):Play()
-    TweenService:Create(lbl, TweenInfo.new(0.25), { TextTransparency = 0 }):Play()
-
-    task.delay(2.5, function()
-        TweenService:Create(f, TweenInfo.new(0.3), { BackgroundTransparency = 1 }):Play()
-        TweenService:Create(lbl, TweenInfo.new(0.3), { TextTransparency = 1 }):Play()
-        task.wait(0.35)
-        f:Destroy()
-    end)
-end
-
--- ===== Ventana principal =====
-local win = mk("Frame", {
-    Size = UDim2.fromOffset(360, 460),
-    Position = UDim2.new(0.5, -180, 0.5, -230),
-    BackgroundColor3 = C.Bg,
-    BorderSizePixel = 0,
-}, gui)
-corner(win, 14)
-stroke(win, C.Accent, 1.5)
-mk("UIGradient", {
-    Color = ColorSequence.new(C.Bg, C.Bg2),
-    Rotation = 90,
-}, win)
-
--- Header
-local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 48), BackgroundTransparency = 1 }, win)
-
-local titleLbl = mk("TextLabel", {
-    Size = UDim2.new(1, -100, 1, 0),
-    Position = UDim2.fromOffset(18, 0),
-    BackgroundTransparency = 1,
-    Text = "✦  NOVA HUB",
-    Font = Enum.Font.GothamBold,
-    TextSize = 16,
-    TextColor3 = C.Text,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, header)
-mk("UIGradient", { Color = ColorSequence.new(C.Accent, C.Accent2) }, titleLbl)
-
-mk("Frame", {
-    Size = UDim2.new(1, -24, 0, 1),
-    Position = UDim2.new(0, 12, 0, 48),
-    BackgroundColor3 = C.Hover,
-    BorderSizePixel = 0,
-}, win)
-
-local closeBtn = mk("TextButton", {
-    Size = UDim2.fromOffset(26, 26),
-    Position = UDim2.new(1, -38, 0, 11),
-    BackgroundColor3 = C.Red,
-    BackgroundTransparency = 0.55,
-    Text = "✕",
-    Font = Enum.Font.GothamBold,
-    TextSize = 13,
-    TextColor3 = C.Text,
-    AutoButtonColor = false,
-    BorderSizePixel = 0,
-}, header)
-corner(closeBtn, 7)
-
-local minBtn = mk("TextButton", {
-    Size = UDim2.fromOffset(26, 26),
-    Position = UDim2.new(1, -70, 0, 11),
-    BackgroundColor3 = C.Accent2,
-    BackgroundTransparency = 0.55,
-    Text = "—",
-    Font = Enum.Font.GothamBold,
-    TextSize = 13,
-    TextColor3 = C.Text,
-    AutoButtonColor = false,
-    BorderSizePixel = 0,
-}, header)
-corner(minBtn, 7)
-
--- Drag
-do
-    local dragging, dragStart, startPos
-    local function inBtn(b, pos)
-        local a, s = b.AbsolutePosition, b.AbsoluteSize
-        return pos.X >= a.X and pos.X <= a.X + s.X and pos.Y >= a.Y and pos.Y <= a.Y + s.Y
-    end
-    header.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            if inBtn(closeBtn, i.Position) or inBtn(minBtn, i.Position) then return end
-            dragging, dragStart, startPos = true, i.Position, win.Position
-        end
-    end)
-    UIS.InputChanged:Connect(function(i)
-        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-            local d = i.Position - dragStart
-            win.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-        end
-    end)
-    UIS.InputEnded:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
-end
-
--- Contenido
-local content = mk("ScrollingFrame", {
-    Size = UDim2.new(1, -24, 1, -84),
-    Position = UDim2.fromOffset(12, 62),
-    BackgroundTransparency = 1,
-    BorderSizePixel = 0,
-    ScrollBarThickness = 3,
-    ScrollBarImageColor3 = C.Accent,
-    CanvasSize = UDim2.new(),
-    AutomaticCanvasSize = Enum.AutomaticSize.Y,
-}, win)
-mk("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, content)
-
--- Card factory
-local function makeCard(title, desc, icon, onToggle)
-    local isOn = false
-    local card = mk("Frame", {
-        Size = UDim2.new(1, 0, 0, 76),
-        BackgroundColor3 = C.Card,
-        BorderSizePixel = 0,
-    }, content)
-    corner(card, 10)
-    stroke(card, C.Hover, 1)
-
-    local iconBg = mk("Frame", {
-        Size = UDim2.fromOffset(44, 44),
-        Position = UDim2.new(0, 14, 0.5, -22),
-        BackgroundColor3 = C.Bg,
-        BorderSizePixel = 0,
-    }, card)
-    corner(iconBg, 10)
-    mk("TextLabel", {
-        Size = UDim2.fromScale(1, 1),
-        BackgroundTransparency = 1,
-        Text = icon,
-        Font = Enum.Font.GothamBold,
-        TextSize = 22,
-        TextColor3 = C.Text,
-    }, iconBg)
-
-    mk("TextLabel", {
-        Size = UDim2.new(1, -170, 0, 20),
-        Position = UDim2.fromOffset(70, 16),
-        BackgroundTransparency = 1,
-        Text = title,
-        Font = Enum.Font.GothamBold,
-        TextSize = 14,
-        TextColor3 = C.Text,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, card)
-    mk("TextLabel", {
-        Size = UDim2.new(1, -170, 0, 18),
-        Position = UDim2.fromOffset(70, 38),
-        BackgroundTransparency = 1,
-        Text = desc,
-        Font = Enum.Font.Gotham,
-        TextSize = 11,
-        TextColor3 = C.Dim,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, card)
-
-    local sw = mk("Frame", {
-        Size = UDim2.fromOffset(44, 24),
-        Position = UDim2.new(1, -60, 0.5, -12),
-        BackgroundColor3 = C.Off,
-        BorderSizePixel = 0,
-    }, card)
-    corner(sw, 12)
-    local knob = mk("Frame", {
-        Size = UDim2.fromOffset(18, 18),
-        Position = UDim2.fromOffset(3, 3),
-        BackgroundColor3 = C.Text,
-        BorderSizePixel = 0,
-    }, sw)
-    corner(knob, 9)
-
-    local click = mk("TextButton", {
-        Size = UDim2.new(1, 0, 1, 0),
-        BackgroundTransparency = 1,
-        Text = "",
-        ZIndex = 5,
-    }, card)
-
-    local function setState(on)
-        isOn = on
-        TweenService:Create(sw, TweenInfo.new(0.22, Enum.EasingStyle.Quad), { BackgroundColor3 = on and C.Green or C.Off }):Play()
-        TweenService:Create(knob, TweenInfo.new(0.22, Enum.EasingStyle.Quad), {
-            Position = on and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3),
-        }):Play()
-        if onToggle then
-            local ok, err = pcall(onToggle, on)
-            if not ok then warn("[Hub] error:", err) end
-        end
-    end
-
-    click.Activated:Connect(function() setState(not isOn) end)
-    click.MouseEnter:Connect(function()
-        TweenService:Create(card, TweenInfo.new(0.15), { BackgroundColor3 = C.Hover }):Play()
-    end)
-    click.MouseLeave:Connect(function()
-        TweenService:Create(card, TweenInfo.new(0.15), { BackgroundColor3 = C.Card }):Play()
-    end)
-
-    return { setState = setState, isOn = function() return isOn end, frame = card }
-end
-
--- Minimizar
-minBtn.Activated:Connect(function()
-    local isMin = win.Size.Y.Offset == 48   -- ¿está minimizada ANTES del click?
-    local targetSize = isMin and UDim2.fromOffset(360, 460) or UDim2.fromOffset(360, 48)
-
-    -- si estaba minimizada → restauramos (visible = true)
-    -- si estaba abierta    → minimizamos (visible = false)
-    content.Visible = isMin
-
-    -- separador y footer se ocultan junto al contenido
-    for _, c in ipairs(win:GetChildren()) do
-        if c ~= header and c ~= content and (c.Size.Y.Offset == 1 or c:IsA("TextLabel")) then
-            c.Visible = isMin
-        end
-    end
-
-    TweenService:Create(win, TweenInfo.new(0.25, Enum.EasingStyle.Quad), { Size = targetSize }):Play()
-end)
-
--- Cerrar
-closeBtn.Activated:Connect(function()
-    if getgenv().AutoDive and getgenv().AutoDive.stop then pcall(getgenv().AutoDive.stop) end
-    TweenService:Create(win, TweenInfo.new(0.2), { Size = UDim2.fromOffset(0, 0) }):Play()
-    task.wait(0.25)
-    gui:Destroy()
-    notifGui:Destroy()
-end)
-
--- Footer
-mk("TextLabel", {
-    Size = UDim2.new(1, -24, 0, 16),
-    Position = UDim2.new(0, 12, 1, -22),
-    BackgroundTransparency = 1,
-    Text = "v1.0  ·  Nova Hub",
-    Font = Enum.Font.Gotham,
-    TextSize = 10,
-    TextColor3 = C.Dim,
-    TextXAlignment = Enum.TextXAlignment.Center,
-}, win)
-
--- =====================================================
--- AUTO DIVE — Blue Lock: Rivals (v4)
--- =====================================================
-local function startAutoDive()
-    if getgenv().AutoDive and getgenv().AutoDive.stop then
-        pcall(getgenv().AutoDive.stop)
-    end
-
-    local Cfg = {
-        Enabled = true,
-        Cooldown = 2.4,
-        MinSpeed = 18,
-        Range = 75,
-        MaxTime = 3.5,
-        MaxDiveSpeed = 65.2,
-        PingComp = 1,
-        ExtraReach = 2,
-        RequireButton = true,
-        DiveButtonName = "dive",
-        InfiniteStamina = true,
-        ShowButton = false, -- el hub controla el ON/OFF
-    }
-    getgenv().AutoDive = Cfg
-
-    local GOAL_WIDTH = 48
-    local DECEL_VAL = 37
-    local GROUND_VERTICAL, GROUND_GRAVITY = 35, 130
-    local AIR_DIVE_MIN, AIR_DIVE_MAX, AIR_GRAVITY = 75, 85, 300
-    local NUDGE_DURATION, REL_VEL_Z_MIN, BEHIND_TOL = 0.55, 1.5, 2
-
-    local running, ready, areaOk = true, false, true
-    local conns = {}
-    local humanoid, rootPart, ball
-    local DiveRemote, StaminaRemote, MovementAnims
-    local animTracks = {}
-    local diving, lastDive = false, 0
-    local diveConn, diveBV, staminaConn
-    local btnList, lastScan, lastCheck, btnOk, everFound = {}, 0, 0, false, false
-
-    local function track(c) conns[#conns + 1] = c return c end
-
-    local function hookStamina()
-        if not Cfg.InfiniteStamina then return end
-        local stats = LP:FindFirstChild("PlayerStats") or LP:WaitForChild("PlayerStats", 10)
-        local stam = stats and (stats:FindFirstChild("Stamina") or stats:WaitForChild("Stamina", 5))
-        if not stam or not running then return end
-        stam.Value = 100
-        if staminaConn then staminaConn:Disconnect() end
-        staminaConn = stam:GetPropertyChangedSignal("Value"):Connect(function()
-            if running and Cfg.InfiniteStamina and stam.Value < 95 then stam.Value = 100 end
-        end)
-    end
-
-    local function isShown(obj)
-        local cur = obj
-        while cur do
-            if cur:IsA("GuiObject") and not cur.Visible then return false end
-            if cur:IsA("ScreenGui") and not cur.Enabled then return false end
-            cur = cur.Parent
-        end
-        return true
-    end
-
-    local function findDiveButtons()
-        local list = {}
-        local pg = LP:FindFirstChild("PlayerGui")
-        if not pg then return list end
-        local key = string.lower(Cfg.DiveButtonName)
-        for _, d in ipairs(pg:GetDescendants()) do
-            if d:IsA("GuiButton") then
-                local hit = string.find(string.lower(d.Name), key, 1, true)
-                if not hit and d:IsA("TextButton") then
-                    hit = string.find(string.lower(d.Text), key, 1, true)
-                end
-                if hit then list[#list + 1] = d end
-            end
-        end
-        return list
-    end
-
-    local function diveButtonAvailable()
-        if not Cfg.RequireButton then return true end
-        local now = tick()
-        if now - lastCheck < 0.15 then return btnOk end
-        lastCheck = now
-        if now - lastScan > (btnOk and 3 or 0.5) then
-            lastScan = now
-            btnList = findDiveButtons()
-            if #btnList > 0 then everFound = true end
-        end
-        btnOk = false
-        for _, b in ipairs(btnList) do
-            if b.Parent and isShown(b) then btnOk = true break end
-        end
-        return btnOk
-    end
-
-    function Cfg.listButtons()
-        local pg = LP:FindFirstChild("PlayerGui")
-        if not pg then return end
-        for _, d in ipairs(pg:GetDescendants()) do
-            if d:IsA("GuiButton") then
-                print("[AutoDive] botón:", d:GetFullName(), "| visible:", isShown(d),
-                    "| texto:", d:IsA("TextButton") and d.Text or "-")
-            end
-        end
-    end
-
-    local function getBall()
-        if ball and ball.Parent then return ball end
-        local f = workspace:FindFirstChild("Football")
-        if not f then return nil end
-        ball = f:IsA("BasePart") and f
-            or f:FindFirstChild("Hitbox") or f:FindFirstChild("BALL") or f:FindFirstChildWhichIsA("BasePart")
-        return ball
-    end
-
-    local function setup()
-        ready = false
-        local char = LP.Character or LP.CharacterAdded:Wait()
-        humanoid = char:WaitForChild("Humanoid")
-        rootPart = char:WaitForChild("HumanoidRootPart")
-
-        if not DiveRemote then
-            local ok, err = pcall(function()
-                local services = ReplicatedStorage:WaitForChild("Packages", 10):WaitForChild("Knit", 10):WaitForChild("Services", 10)
-                DiveRemote = services:WaitForChild("BallService", 10):WaitForChild("RE", 10):WaitForChild("Dive", 10)
-                StaminaRemote = services:WaitForChild("StaminaService", 10):WaitForChild("RE", 10):WaitForChild("DecreaseStamina", 10)
-                MovementAnims = ReplicatedStorage:WaitForChild("Assets", 10):WaitForChild("ReplicatedAnims", 10):WaitForChild("Movement", 10)
-            end)
-            if not ok then
-                DiveRemote = nil
-                warn("[AutoDive] no encontré los remotes:", err)
-                return
-            end
-        end
-        if not running then return end
-
-        local animator = humanoid:FindFirstChildOfClass("Animator") or humanoid
-        animTracks = {}
-        for _, name in ipairs({ "DiveL", "DiveR" }) do
-            local anim = MovementAnims:FindFirstChild(name)
-            if anim then animTracks[name] = animator:LoadAnimation(anim) end
-        end
-        ready = true
-    end
-
-    local function incoming(b)
-        local vel = b.AssemblyLinearVelocity
-        if vel.Magnitude < Cfg.MinSpeed then return end
-
-        local cf = rootPart.CFrame
-        local relVel = cf:VectorToObjectSpace(vel)
-        local relPos = cf:PointToObjectSpace(b.Position)
-
-        local ahead = -relPos.Z
-        if relVel.Z <= REL_VEL_Z_MIN or ahead < -BEHIND_TOL then return end
-
-        local t = math.max(math.max(ahead, 0) / relVel.Z, 0.03)
-        if t > Cfg.MaxTime then return end
-
-        local y0 = b.Position.Y
-        local restY = math.max(b.Size.Y * 0.5, 1)
-        local px = relPos.X + relVel.X * t
-        local py = y0 + vel.Y * t - 0.5 * workspace.Gravity * t * t
-        local grounded = false
-        if y0 < 4 and math.abs(vel.Y) < 10 then
-            grounded, py = true, y0
-        elseif py <= restY + 0.5 then
-            grounded, py = true, restY
-        end
-
-        if math.abs(px) < GOAL_WIDTH / 2 and py < 29 then
-            return { vel = vel, relVel = relVel, relPos = relPos, grounded = grounded, t = t, px = px, py = py }
-        end
-    end
-
-    local function disp(v0, T)
-        if T <= 0.08 then return v0 * T end
-        local t2 = T - 0.08
-        if v0 / DECEL_VAL >= t2 then
-            return v0 * T - 0.5 * DECEL_VAL * t2 * t2
-        end
-        return v0 * 0.08 + v0 * v0 / (2 * DECEL_VAL)
-    end
-
-    local function speedFor(d, T)
-        local lo, hi = 0, Cfg.MaxDiveSpeed
-        if disp(hi, T) <= d then return hi end
-        for _ = 1, 14 do
-            local mid = (lo + hi) / 2
-            if disp(mid, T) < d then lo = mid else hi = mid end
-        end
-        return hi
-    end
-
-    local function endDive(restore)
-        if diveConn then diveConn:Disconnect() diveConn = nil end
-        if diveBV then pcall(function() diveBV:Destroy() end) diveBV = nil end
-        if restore and rootPart and rootPart.Parent then
-            local v = rootPart.AssemblyLinearVelocity
-            rootPart.AssemblyLinearVelocity = Vector3.new(v.X * 0.25, math.min(v.Y, -14), v.Z * 0.25)
-            if humanoid then humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end
-        end
-        diving = false
-    end
-
-    local function latency()
-        local ok, p = pcall(function() return LP:GetNetworkPing() end)
-        if ok and type(p) == "number" then return math.clamp(p * Cfg.PingComp, 0, 0.3) end
-        return 0
-    end
-
-    local function performDive(b, info)
-        local now = tick()
-        if diving or not ready or now - lastDive < Cfg.Cooldown then return end
-        diving, lastDive = true, now
-
-        local root, vel, relVel, relPos = rootPart, info.vel, info.relVel, info.relPos
-        local g = workspace.Gravity
-
-        local pTime = math.clamp(math.abs(relPos.Z / math.max(math.abs(relVel.Z), 0.5)), 0.01, 1.5)
-        local targetPos = b.Position + vel * pTime
-        if info.grounded then
-            targetPos = Vector3.new(targetPos.X, info.py, targetPos.Z)
-        else
-            targetPos = targetPos + Vector3.new(0, -0.5 * g * pTime * pTime, 0)
-        end
-
-        local currentRelY = b.Position.Y - root.Position.Y
-        local predictedRelY = targetPos.Y - root.Position.Y
-        local isAirShot = not info.grounded and ((predictedRelY > 4) or (currentRelY > 4))
-
-        local T = math.clamp(info.t - latency(), 0.08, NUDGE_DURATION)
-        local dir = info.px >= 0 and 1 or -1
-        local velX = dir * speedFor(math.abs(info.px) + Cfg.ExtraReach, T)
-        local animName, dirKey = "DiveL", "l"
-        if dir > 0 then animName, dirKey = "DiveR", "r" end
-
-        local diveV, grav
-        if isAirShot then
-            diveV = math.clamp(AIR_DIVE_MIN + math.max(currentRelY, predictedRelY) * 2.5, AIR_DIVE_MIN, AIR_DIVE_MAX)
-            grav = GROUND_GRAVITY
-            local h = math.clamp(info.py - root.Position.Y, -3, 4)
-            diveV = math.clamp((h + 0.5 * grav * T * T) / T, 0, GROUND_VERTICAL)
-        end
-
-        pcall(function() StaminaRemote:FireServer(10) end)
-        pcall(function() DiveRemote:FireServer(targetPos, pTime, dirKey) end)
-
-        local anim = animTracks[animName]
-        if anim then
-            anim.Priority = Enum.AnimationPriority.Action4
-            anim:Play(0, 1, math.clamp(1.4 * NUDGE_DURATION / math.max(T, 0.25), 1.4, 2.2))
-        end
-
-        humanoid:ChangeState(Enum.HumanoidStateType.Physics)
-
-        endDive(false)
-        diving = true
-        local bv = Instance.new("BodyVelocity")
-        bv.MaxForce = Vector3.new(1, 1, 1) * 2500000
-        bv.Parent = root
-        diveBV = bv
-
-        root.AssemblyLinearVelocity = root.CFrame:VectorToWorldSpace(Vector3.new(velX, 0, 0)) + Vector3.new(0, diveV, 0)
-
-        local startTime = tick()
-        local vx, vv = velX, diveV
-        diveConn = RunService.Heartbeat:Connect(function(dt)
-            if not running or not root.Parent or not bv.Parent or humanoid.Health <= 0 then
-                endDive(false) return
-            end
-            local elapsed = tick() - startTime
-            if elapsed > NUDGE_DURATION then endDive(true) return end
-            bv.Velocity = root.CFrame:VectorToWorldSpace(Vector3.new(vx, 0, 0)) + Vector3.new(0, vv, 0)
-            if elapsed > 0.08 then
-                local step = dt * DECEL_VAL
-                if vx > step then vx = vx - step elseif vx < -step then vx = vx + step else vx = 0 end
-            end
-            vv = vv - dt * grav
-        end)
-    end
-
-    track(RunService.Heartbeat:Connect(function()
-        if not Cfg.Enabled or diving or not ready then return end
-        if not rootPart or not rootPart.Parent or humanoid.Health <= 0 then return end
-        local ok = diveButtonAvailable()
-        if ok ~= areaOk then areaOk = ok end
-        if not ok then return end
-        local b = getBall()
-        if not b or (b.Position - rootPart.Position).Magnitude > Cfg.Range then return end
-        local info = incoming(b)
-        if info then performDive(b, info) end
-    end))
-
-    function Cfg.stop()
-        running = false
-        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-        if staminaConn then staminaConn:Disconnect() staminaConn = nil end
-        if diving then endDive(true) end
-        print("[AutoDive] detenido")
-    end
-
-    task.spawn(setup)
-    task.spawn(hookStamina)
-    track(LP.CharacterAdded:Connect(function()
-        ready = false
-        task.wait(0.5)
-        if not running then return end
-        setup()
-        task.wait(1)
-        hookStamina()
-    end))
-
-    task.delay(15, function()
-        if running and Cfg.RequireButton and not everFound then
-            warn("[AutoDive] No he visto botón '" .. Cfg.DiveButtonName ..
-                "'. Usa getgenv().AutoDive.listButtons() y ajusta DiveButtonName.")
-        end
-    end)
-
-    print("[AutoDive] v4 cargado (controlado por Nova Hub)")
-end
-
-local function stopAutoDive()
-    if getgenv().AutoDive and getgenv().AutoDive.stop then
-        pcall(getgenv().AutoDive.stop)
-    end
-end
-
--- ===== Botón Auto Dive en el hub =====
-makeCard("Auto Dive", "Blue Lock: Rivals · atajadas automáticas", "🎯", function(on)
-    if on then
-        startAutoDive()
-        notify("Auto Dive activado", C.Green)
-    else
-        stopAutoDive()
-        notify("Auto Dive desactivado", C.Red)
-    end
-end)
---[[
-    AUTO DRIBBLE v2 — regatea solo cuando un rival se te lanza con Sliding
-    Basado en el script original (mismos remoto, animaciones y valores del juego), con mejoras:
-      - Solo reacciona a rivales que SE ACERCAN a ti (no a cualquiera que esté en rango).
-      - Dispara una vez por amenaza (con cooldown); el original llamaba al remoto en cada frame.
-      - Elige la amenaza más inminente, no la primera de la lista.
-      - Cachea las animaciones y no se rompe si falta algún valor del juego.
-      - Si no hay equipos definidos, trata a todos como rivales (el original no hacía nada).
-    Config compatible: getgenv().AutoDribbleSettings.Enabled / .range
-    API: getgenv().AutoDribble.stop()
-]]
-
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local RS = game:GetService("ReplicatedStorage")
-local LP = Players.LocalPlayer or Players.PlayerAdded:Wait()
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local L = Players.LocalPlayer or Players.PlayerAdded:Wait()
+local ENV = getgenv and getgenv() or _G
+local dead = false
 
--- Apaga la copia anterior (este script o el original) antes de empezar
-if getgenv().AutoDribble and getgenv().AutoDribble.stop then
-    pcall(getgenv().AutoDribble.stop)
+local errs, trash, ctrash = {}, {}, {}
+local function guard(tag, f, ...)
+	local ok, e = pcall(f, ...)
+	if not ok then
+		errs[tag] = (errs[tag] or 0) + 1
+		if errs[tag] <= 3 then warn("[AutoDribble] " .. tag .. ": " .. tostring(e)) end
+	end
+	return ok, e
+end
+local function keep(x) trash[#trash + 1] = x return x end
+local function ckeep(x) ctrash[#ctrash + 1] = x return x end
+local function sweep(list)
+	for i = #list, 1, -1 do
+		local x = list[i]
+		list[i] = nil
+		guard("limpieza", function()
+			local t = typeof(x)
+			if t == "RBXScriptConnection" then x:Disconnect()
+			elseif t == "Instance" then x:Destroy()
+			elseif t == "function" then x() end
+		end)
+	end
 end
 
-local Cfg = {
-    Enabled = true,
-    range = 30,               -- distancia máxima del rival (studs), como en el original
+-- 2) AJUSTES Y PERSISTENCIA -----------------------------------------------------------------------
+local S = ENV.AutoDribbleSettings
+if type(S) ~= "table" then
+	S = {}
+	ENV.AutoDribbleSettings = S
+end
+if type(S.unload) == "function" then guard("previo", S.unload)
+elseif type(S.stop) == "function" then guard("previo", S.stop) end
 
-    Mode = "smart",           -- "smart" = solo rivales que se acercan | "classic" = como el original
-    LeadTime = 0.6,           -- smart: regatea cuando el rival llega en menos de X segundos
-    NearDistance = 10,        -- smart: o cuando está más cerca que esto (y se acerca)
-    MinClosing = 6,           -- smart: velocidad mínima de acercamiento (studs/s)
-    Cooldown = 0.6,           -- segundos mínimos entre regates
-
-    SnapBall = true,          -- como el original: pega el balón bajo tus pies al regatear
-    SnapMaxDistance = 15,     -- ...pero solo si el balón está a esta distancia o menos
-    IgnoreTeammates = true,
-    WalkSpeedFallback = true, -- detecta "sliding" también por WalkSpeed 0 + movimiento (como el original)
-    AnimationCheck = true,    -- y por la animación (nombre que contiene SlideAnim)
-    SlideAnim = "slid",
-    Debug = false,
+local DEF = {
+	Enabled = true,
+	range = 30,        -- distancia máx. a la que se vigila una barrida
+	cooldown = 0.3,    -- seg. mínimos entre dribbles iniciados por el script
+	approach = true,   -- solo reacciona si la barrida viene hacia ti
+	window = 0.45,     -- tiempo máx. al impacto para disparar (se acorta si el efecto aprendido dura menos)
+	near = 8,          -- dentro de esta distancia la barrida ya cuenta como amenaza
+	hit = 7,           -- distancia mínima de paso para considerarla impacto
+	extend = 2,        -- segundos extra de efecto
+	chain = true,      -- mantiene el efecto re-disparando el remote cuando el servidor lo acepta
+	manual = true,     -- también extiende los dribbles que haces tú
+	blind = false,     -- sin estado visible: encadena a ciegas cada blindGap s (último recurso)
+	blindGap = 1,
+	key = Enum.KeyCode.F7,
+	panelKey = Enum.KeyCode.F9,
+	cancelOn = { "shoot", "pass", "kick", "dive", "tackle", "slide", "steal", "cross", "volley" },
+	file = "BLR_AutoDribble.json",
 }
--- Conserva los ajustes del script original si ya existían
-local old = getgenv().AutoDribbleSettings
-if type(old) == "table" then
-    for k, v in pairs(old) do if Cfg[k] ~= nil then Cfg[k] = v end end
-end
-getgenv().AutoDribbleSettings = Cfg
-getgenv().AutoDribble = Cfg
-
-local running = true
-local conns = {}
-local char, root, humanoid
-local remote, Anims
-local trackCache = {}
-local lastFire, warned = 0, {}
-local samples = {}            -- [Player] = { pos, t } para estimar velocidad
-
-local function track(c) conns[#conns + 1] = c return c end
-local function warnOnce(key, msg)
-    if not warned[key] then warned[key] = true warn("[AutoDribble] " .. msg) end
+for k, v in pairs(DEF) do
+	if S[k] == nil then S[k] = v end
 end
 
--- Recursos del juego (sin bloquear: si faltan, el script avisa y no hace nada)
-task.spawn(function()
-    local ok, r = pcall(function()
-        return RS:WaitForChild("Packages", 10):WaitForChild("Knit", 10):WaitForChild("Services", 10)
-            :WaitForChild("BallService", 10):WaitForChild("RE", 10):WaitForChild("Dribble", 10)
-    end)
-    if ok and r then remote = r else warnOnce("remote", "no encontré el remoto Dribble del juego") end
-
-    local okA, mod = pcall(function() return require(RS:WaitForChild("Assets", 10):WaitForChild("Animations", 10)) end)
-    if okA then Anims = mod else warnOnce("anims", "no pude cargar las animaciones del juego (se regatea sin animación)") end
-end)
-
-local function bind(c)
-    char = c
-    root = c:WaitForChild("HumanoidRootPart", 10)
-    humanoid = c:WaitForChild("Humanoid", 10)
-    trackCache = {}
+local SAVEB = { "Enabled", "chain", "manual", "approach", "collapsed" }
+local SAVEN = { extend = { 0, 5 }, range = { 5, 80 } }
+local function loadCfg()
+	if not (isfile and readfile and isfile(S.file)) then return end
+	local ok, d = pcall(function() return HttpService:JSONDecode(readfile(S.file)) end)
+	if not ok or type(d) ~= "table" then return end -- archivo corrupto: se queda con los valores por defecto
+	for _, k in ipairs(SAVEB) do
+		if type(d[k]) == "boolean" then S[k] = d[k] end
+	end
+	for k, lim in pairs(SAVEN) do
+		if type(d[k]) == "number" then S[k] = math.clamp(d[k], lim[1], lim[2]) end
+	end
 end
-if LP.Character then task.spawn(bind, LP.Character) end
-track(LP.CharacterAdded:Connect(bind))
+local function saveCfg()
+	if not writefile then return end
+	local d = {}
+	for _, k in ipairs(SAVEB) do d[k] = S[k] end
+	for k in pairs(SAVEN) do d[k] = S[k] end
+	guard("guardar", function() writefile(S.file, HttpService:JSONEncode(d)) end)
+end
+loadCfg()
 
--- ¿Tengo el balón? (Values.HasBall del personaje)
+-- 3) ESTADO COMPARTIDO ----------------------------------------------------------------------------
+local LR = { hits = {}, lat = {}, fires = 0, acc = 0, rej = 0 } -- lo aprendido (solo en memoria)
+local state, onAt, dur, meta = {}, {}, {}, {}                    -- eventos booleanos del personaje
+local char, root, hum, hbCache, tracks = nil, nil, nil, nil, {}
+local remote, rparent, dribbles, busy
+local chain, selfFiring, lastAuto = nil, false, -1e9
+local pingV, pingAt = 0, -1e9
+local refresh, unload
+
+local function flagKey() return S.flag or LR.flag end
+local function ping()
+	local now = os.clock()
+	if now - pingAt > 1 then
+		pingAt = now
+		local ok, p = pcall(L.GetNetworkPing, L)
+		if ok and type(p) == "number" then pingV = math.clamp(p, 0, 0.25) end
+	end
+	return pingV
+end
+local function waitTime() return 0.55 + ping() end
+local function endChain(why)
+	if chain then LR.last = why end
+	chain = nil
+end
+
+-- 4) DESCUBRIMIENTO: remote, módulo de animaciones y balón -----------------------------------------
+local function bfs(start, test, cap)
+	local q, h, n = { start }, 1, 0
+	while q[h] do
+		local o = q[h]
+		h = h + 1
+		local ok, kids = pcall(o.GetChildren, o)
+		if ok then
+			for _, c in ipairs(kids) do
+				n = n + 1
+				if n > cap then return nil end
+				if test(c) then return c end
+				q[#q + 1] = c
+			end
+		end
+		if h % 300 == 0 then task.wait() end
+	end
+	return nil
+end
+local function isDribble(o, strict)
+	if not (o:IsA("RemoteEvent") or o:IsA("RemoteFunction")) then return false end
+	if not string.find(string.lower(o.Name), "dribble", 1, true) then return false end
+	return (not strict) or string.find(string.lower(o:GetFullName()), "ball", 1, true) ~= nil
+end
+local function isAnims(o)
+	if o:IsA("ModuleScript") and o.Name == "Animations" then
+		local ok, t = pcall(require, o)
+		if ok and type(t) == "table" and type(t.Dribbles) == "table" then
+			dribbles = t.Dribbles
+			return true
+		end
+	end
+	return false
+end
+local function discover()
+	if busy or dead then return end
+	busy = true
+	task.spawn(function()
+		guard("descubrir", function()
+			for _ = 1, 6 do
+				if dead then return end
+				if not (remote and remote.Parent) then
+					remote = bfs(RS, function(o) return isDribble(o, true) end, 25000)
+						or bfs(RS, function(o) return isDribble(o, false) end, 25000)
+					rparent = remote and remote.Parent or nil
+				end
+				if not dribbles then bfs(RS, isAnims, 25000) end
+				if remote and dribbles then return end
+				task.wait(3)
+			end
+		end)
+		busy = false
+	end)
+end
+local ballC, ballAt = nil, -1e9
+local function ball()
+	if ballC and ballC.Parent then return ballC end
+	local now = os.clock()
+	if now - ballAt < 1 then return nil end
+	ballAt = now
+	local f = workspace:FindFirstChild("Football") or workspace:FindFirstChild("Football", true)
+	ballC = f and (f:IsA("BasePart") and f or f:FindFirstChild("Hitbox") or f:FindFirstChildWhichIsA("BasePart", true)) or nil
+	return ballC
+end
+
+-- 5) PERSONAJE Y EVENTOS --------------------------------------------------------------------------
 local function hasBall()
-    local vals = char and char:FindFirstChild("Values")
-    local hb = vals and vals:FindFirstChild("HasBall")
-    return hb ~= nil and hb.Value == true
+	if not (hbCache and hbCache.Parent) then
+		local v = char and char:FindFirstChild("Values")
+		hbCache = v and v:FindFirstChild("HasBall") or nil
+	end
+	return hbCache ~= nil and hbCache.Value == true
+end
+local function alive()
+	return char ~= nil and hum ~= nil and root ~= nil and hum.Parent ~= nil and root.Parent ~= nil and hum.Health > 0
+end
+local function badState()
+	if hum.PlatformStand then return true end
+	local s = hum:GetState()
+	return s == Enum.HumanoidStateType.Dead or s == Enum.HumanoidStateType.Ragdoll
+		or s == Enum.HumanoidStateType.FallingDown
+end
+local function onEvent(k, name, cls, p, v)
+	if dead or state[k] == v then return end
+	state[k] = v
+	if not meta[k] then meta[k] = { name = name, cls = cls, p = p } end
+	local now = os.clock()
+	if v then
+		onAt[k] = now
+		if chain and k == flagKey() then chain.nextOK = 0 end -- el servidor aceptó: ya se puede re-disparar al caer
+	elseif onAt[k] then
+		local d = now - onAt[k]
+		dur[k] = d
+		if k == flagKey() then LR.natural = LR.natural and (LR.natural + d) / 2 or d end
+	end
+end
+local function watchValue(v)
+	if not v:IsA("BoolValue") then return end
+	local k = "V:" .. v.Name
+	state[k] = v.Value
+	meta[k] = { name = v.Name, p = 3 }
+	ckeep(v.Changed:Connect(function(val) onEvent(k, v.Name, nil, 3, val == true) end))
+end
+local function watch(c)
+	ckeep(c.AttributeChanged:Connect(function(n)
+		local val = c:GetAttribute(n)
+		if type(val) == "boolean" then onEvent("A:" .. n, n, nil, 2, val) end
+	end))
+	ckeep(c.DescendantAdded:Connect(function(d)
+		onEvent("I:" .. d.ClassName .. ":" .. d.Name, d.Name, d.ClassName, 1, true)
+	end))
+	ckeep(c.DescendantRemoving:Connect(function(d)
+		onEvent("I:" .. d.ClassName .. ":" .. d.Name, d.Name, d.ClassName, 1, false)
+	end))
+	task.spawn(function()
+		local vf = c:WaitForChild("Values", 10)
+		if not vf or dead or char ~= c then return end
+		for _, v in ipairs(vf:GetChildren()) do watchValue(v) end
+		ckeep(vf.ChildAdded:Connect(watchValue))
+	end)
+end
+local function bindChar(c)
+	sweep(ctrash)
+	endChain("reaparición")
+	char, root, hum, hbCache = nil, nil, nil, nil
+	tracks, state, onAt, dur, meta = {}, {}, {}, {}, {}
+	local r = c:WaitForChild("HumanoidRootPart", 10)
+	local h = c:WaitForChild("Humanoid", 10)
+	if dead or not (r and h) or L.Character ~= c then return end
+	char, root, hum = c, r, h
+	watch(c)
 end
 
-local function isOpponent(p)
-    if p == LP then return false end
-    if not Cfg.IgnoreTeammates then return true end
-    if LP.Team and p.Team then return LP.Team ~= p.Team end
-    return true                -- sin equipos definidos: todos son rivales
+-- 6) APRENDIZAJE: qué cambia tras un dribble y cuánto dura ----------------------------------------
+local SKIPN = { hasball = true, isinenemybox = true, goalie = true, sliding = true, stamina = true }
+local SKIPC = { Sound = true, Animation = true, Weld = true, WeldConstraint = true, Motor6D = true,
+	Attachment = true, Accessory = true, Decal = true, Texture = true }
+local function skip(k)
+	local m = meta[k]
+	return m == nil or SKIPN[string.lower(m.name)] == true or (m.cls ~= nil and SKIPC[m.cls] == true)
+end
+local function learn(r)
+	local lim = r.t + waitTime()
+	for k, at in pairs(onAt) do
+		if at >= r.t - 0.02 and at <= lim and not skip(k) then
+			LR.hits[k] = (LR.hits[k] or 0) + 1
+			LR.lat[k] = at - r.t
+		end
+	end
+	if not S.flag then
+		local best, bs
+		for k, h in pairs(LR.hits) do
+			local m = meta[k]
+			local sc = h * 100 + (m and m.p or 0) * 10 - (LR.lat[k] or 1)
+			if not bs or sc > bs then best, bs = k, sc end
+		end
+		LR.flag = best
+	end
+	local f = flagKey()
+	if f and not LR.natural and dur[f] then LR.natural = dur[f] end
+end
+local function evaluate(r) -- ¿el servidor aceptó este disparo? (el estado se encendió justo después)
+	local f = flagKey()
+	if not f or r.wasOn then return end
+	local at = onAt[f]
+	if at ~= nil and at >= r.t - 0.02 and at <= r.t + waitTime() then
+		LR.acc = LR.acc + 1
+		if LR.lastAcc then LR.cdMax = math.min(LR.cdMax or 1e9, r.t - LR.lastAcc) end
+		LR.lastAcc = r.t
+		if chain then chain.miss = 0 end
+	else
+		LR.rej = LR.rej + 1
+		local c = chain
+		if c then
+			c.miss = c.miss + 1
+			c.gap = math.min(c.gap * 1.8 + 0.1, 4)
+			c.nextOK = math.max(c.nextOK, r.t + c.gap)
+			if c.miss >= 3 then
+				LR.blockedUntil = os.clock() + 20
+				endChain("el servidor rechaza el encadenado")
+			end
+		end
+	end
+end
+local function noteFire(t0, mine)
+	local f = flagKey()
+	local r = { t = t0, mine = mine, wasOn = f ~= nil and state[f] == true }
+	LR.fires = LR.fires + 1
+	task.delay(waitTime() + 0.02, function()
+		if dead then return end
+		guard("aprender", learn, r)
+		guard("evaluar", evaluate, r)
+	end)
+	return r
 end
 
--- ¿Está haciendo Sliding? Valor del juego, animación o heurística del original
-local function isSliding(p, c)
-    local vals = c:FindFirstChild("Values")
-    local v = vals and vals:FindFirstChild("Sliding")
-    if v and v.Value == true then return true end
+-- 7) DISPARO Y CADENA -----------------------------------------------------------------------------
+local function fireNow()
+	if not (remote and remote.Parent) then
+		discover() -- re-descubrimiento si el remote desapareció o aún no se encontró
+		return nil
+	end
+	local t0 = os.clock()
+	selfFiring = true
+	local ok = guard("disparo", function()
+		if remote:IsA("RemoteFunction") then
+			task.spawn(guard, "invoke", function() remote:InvokeServer() end)
+		else
+			remote:FireServer()
+		end
+	end)
+	selfFiring = false
+	if not ok then return nil end
+	return noteFire(t0, true)
+end
+local function startChain(r)
+	if chain or not S.chain or S.extend <= 0 then return end
+	if LR.blockedUntil and os.clock() < LR.blockedUntil then return end
+	if not flagKey() and not S.blind then return end
+	chain = { deadline = r.t + (LR.natural or 0.8) + S.extend + ping(), nextOK = r.t + waitTime(), gap = 0.15, miss = 0 }
+end
+local function chainStep(now)
+	local c = chain
+	if not c then return end
+	if not S.chain then return endChain("desactivada") end
+	if now >= c.deadline then return endChain("completada") end
+	if not alive() or badState() then return endChain("personaje no apto") end
+	if hasBall() then
+		c.lost = nil
+	else
+		c.lost = c.lost or now
+		if now - c.lost > 0.35 then return endChain("sin balón") end
+		return
+	end
+	local f = flagKey()
+	if f then
+		if state[f] == true or now < c.nextOK then return end
+	elseif now < c.nextOK then
+		return
+	end
+	if fireNow() then
+		c.nextOK = now + (f and math.max(c.gap, waitTime()) or S.blindGap)
+	end
+end
 
-    local hum = c:FindFirstChildOfClass("Humanoid")
-    if Cfg.AnimationCheck and hum then
-        local animator = hum:FindFirstChildOfClass("Animator")
-        if animator then
-            for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
-                local n = string.lower(t.Name .. " " .. (t.Animation and t.Animation.Name or ""))
-                if string.find(n, Cfg.SlideAnim, 1, true) then return true end
-            end
-        end
+-- 8) ESPÍA DEL REMOTE (hook de __namecall) ---------------------------------------------------------
+local function onManual(t0, sig)
+	if dead then return end
+	LR.sig = sig
+	local r = noteFire(t0, false)
+	if S.manual and S.chain then
+		if chain then
+			chain.deadline = math.max(chain.deadline, t0 + (LR.natural or 0.8) + S.extend + ping())
+		else
+			startChain(r)
+		end
+	end
+end
+-- Corre dentro del hook: sin métodos de Instance (pisarían el namecall); lo pesado va a task.defer
+local function spy(self, m, ...)
+	if selfFiring then return end
+	if self == remote then
+		local sig = {}
+		for i = 1, select("#", ...) do sig[i] = typeof((select(i, ...))) end
+		task.defer(onManual, os.clock(), table.concat(sig, ","))
+	elseif remote and rparent and self.Parent == rparent then
+		local ln = string.lower(self.Name)
+		for _, w in ipairs(S.cancelOn) do
+			if string.find(ln, w, 1, true) then
+				if chain then
+					LR.last = "cancelada por " .. self.Name
+					chain = nil
+				end
+				break
+			end
+		end
+	end
+end
+local function hookFn(self, m, ...) guard("espia", spy, self, m, ...) end
+local HK = ENV.__ADHook
+if not (type(HK) == "table" and HK.dm == game) then
+	HK = nil
+	if hookmetamethod and newcclosure and getnamecallmethod then
+		local h = { dm = game }
+		local ok = guard("hook", function()
+			local old
+			old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+				local f = h.fn
+				if f then
+					local m = getnamecallmethod()
+					if m == "FireServer" or m == "InvokeServer" then f(self, m, ...) end
+				end
+				return old(self, ...)
+			end))
+		end)
+		if ok then
+			HK = h
+			ENV.__ADHook = h
+		end
+	end
+end
+if HK then HK.fn = hookFn end
+
+-- 9) DETECCIÓN DE BARRIDAS Y DRIBBLE AUTOMÁTICO ----------------------------------------------------
+local function enemy(p)
+	return p ~= L and L.Team ~= nil and p.Team ~= nil and L.Team ~= p.Team
+end
+local function sliding(p)
+	local c = p.Character
+	if not c then return false end
+	local vals = c:FindFirstChild("Values")
+	local sv = vals and vals:FindFirstChild("Sliding")
+	if sv and sv.Value then return true end
+	local h = c:FindFirstChildOfClass("Humanoid")
+	return h ~= nil and h.MoveDirection.Magnitude > 0 and h.WalkSpeed == 0
+end
+local function closest(r) -- distancia, tiempo al punto de mayor aproximación y distancia de paso
+	local o = r.Position - root.Position
+	local d = o.Magnitude
+	local v = r.AssemblyLinearVelocity - root.AssemblyLinearVelocity
+	local vv = v:Dot(v)
+	if vv < 1 then return d, math.huge, d end
+	local t = -o:Dot(v) / vv
+	if t < 0 then return d, math.huge, d end
+	return d, t, (o + v * t).Magnitude
+end
+local function playAnim(d)
+	if not (dribbles and hum) then return end
+	local st = L:FindFirstChild("PlayerStats")
+	local sv = st and st:FindFirstChild("Style")
+	local style = sv and sv.Value
+	local id = style and dribbles[style]
+	if type(id) ~= "string" then return end
+	local t = tracks[style]
+	if not t then
+		local a = Instance.new("Animation")
+		a.AnimationId = id
+		t = (hum:FindFirstChildOfClass("Animator") or hum):LoadAnimation(a)
+		tracks[style] = t
+	end
+	if t.IsPlaying then t:Stop(0) end
+	t.Priority = Enum.AnimationPriority.Action
+	t:Play(0)
+	t:AdjustSpeed(math.clamp(1 + (10 - d) / 10, 1, 2))
+end
+local function placeBall()
+	local b = ball()
+	if not b then return end
+	b.AssemblyLinearVelocity = Vector3.new()
+	b.AssemblyAngularVelocity = Vector3.new()
+	b.CFrame = root.CFrame * CFrame.new(0, -2.5, 0)
+end
+local function dribble(d)
+	local r = fireNow()
+	if not r then return end
+	guard("animacion", playAnim, d) -- la animación solo se reproduce aquí, nunca en los re-disparos
+	guard("balon", placeBall)
+	startChain(r)
+end
+local function scan(now)
+	if not S.Enabled or chain or now - lastAuto < S.cooldown then return end
+	if not alive() or badState() or not hasBall() then return end
+	local w = S.window
+	if LR.natural then w = math.min(w, math.max(LR.natural * 0.75, 0.15)) end
+	w = w + ping()
+	local bestD, bestS
+	for _, p in ipairs(Players:GetPlayers()) do
+		if enemy(p) and sliding(p) then
+			local c = p.Character
+			local r = c and c:FindFirstChild("HumanoidRootPart")
+			if r then
+				local d, t, m = closest(r)
+				if d < S.range and (not S.approach or (m <= S.hit and (t <= w or d <= S.near))) then
+					local sc = math.min(t, 9) + d * 0.001
+					if not bestS or sc < bestS then bestD, bestS = d, sc end
+				end
+			end
+		end
+	end
+	if bestD then
+		lastAuto = now
+		dribble(bestD)
+	end
+end
+local acc, uiAcc = 0, 0
+local function onBeat(dt)
+	local now = os.clock()
+	chainStep(now)
+	acc = acc + dt
+	if acc >= 0.03 then
+		acc = 0
+		scan(now)
+	end
+	uiAcc = uiAcc + dt
+	if uiAcc >= 0.25 then
+		uiAcc = 0
+		if refresh then refresh() end
+	end
+end
+
+-- 10) DIAGNÓSTICO ---------------------------------------------------------------------------------
+local function verdict()
+	if not remote then return "remote inexistente: el juego lo renombró, relanza para re-descubrir" end
+	if LR.fires == 0 then return "sin datos: dribblea o pulsa Calibrar" end
+	if not flagKey() then
+		if LR.sig and LR.sig ~= "" then
+			return "tu dribble manual envía argumentos (" .. LR.sig .. "): forma de args distinta a la del script"
+		end
+		return "ningún estado visible cambió tras el dribble: el servidor lo rechaza o no lo expone (prueba blind = true)"
+	end
+	if LR.blockedUntil and os.clock() < LR.blockedUntil then return "el servidor no encadena: cooldown mayor que el efecto" end
+	if LR.rej > 0 and LR.acc == 0 then return "el servidor rechaza todos los disparos" end
+	return "ok"
+end
+local function report()
+	local function f2(x) return x and string.format("%.2fs", x) or "?" end
+	local lines = {
+		"[AutoDribble] informe",
+		"remote: " .. (remote and remote:GetFullName() or "NO ENCONTRADO")
+			.. " | hook: " .. ((HK and HK.fn) and "activo" or "no disponible"),
+		"firma de tus dribbles: " .. (LR.sig and ("(" .. LR.sig .. ")") or "sin muestra"),
+		"estado: " .. tostring(flagKey() or "sin aprender") .. " | dura " .. f2(LR.natural),
+		string.format("disparos %d | aceptados %d | rechazados %d | cooldown <= %s", LR.fires, LR.acc, LR.rej, f2(LR.cdMax)),
+	}
+	local keys = {}
+	for k in pairs(LR.hits) do keys[#keys + 1] = k end
+	table.sort(keys, function(a, b) return LR.hits[a] > LR.hits[b] end)
+	for i = 1, math.min(#keys, 6) do
+		local k = keys[i]
+		lines[#lines + 1] = string.format("  candidato %s x%d lat %s dur %s", k, LR.hits[k], f2(LR.lat[k]), f2(dur[k]))
+	end
+	lines[#lines + 1] = "última cadena: " .. tostring(LR.last or "-")
+	lines[#lines + 1] = "veredicto: " .. verdict()
+	local text = table.concat(lines, "\n")
+	print(text)
+	if setclipboard then guard("portapapeles", setclipboard, text) end
+	return text
+end
+local function calibrate() -- un dribble de prueba (con balón) para aprender el estado y su duración
+	if not alive() then
+		LR.last = "calibrar: sin personaje"
+		return
+	end
+	if not hasBall() then
+		LR.last = "calibrar: necesitas el balón"
+		return
+	end
+	LR.last = fireNow() and "calibrando… espera ~2 s" or "calibrar: remote no disponible"
+end
+local function statusText()
+	local f = flagKey()
+	local l1
+	if not remote then
+		l1 = "Buscando remote…"
+	elseif f then
+		l1 = f .. " · " .. (LR.natural and string.format("%.2fs", LR.natural) or "?")
+	else
+		l1 = "Aprendiendo: dribblea o pulsa Calibrar"
+	end
+	return l1 .. "\n" .. (chain and "Cadena activa" or (LR.last or (LR.last or "Listo"))
     end
-    if Cfg.WalkSpeedFallback and hum then
-        return hum.MoveDirection.Magnitude > 0 and hum.WalkSpeed == 0
-    end
-    return false
+
+-- 11) INTERFAZ ------------------------------------------------------------------------------------
+local COL = {
+	bg = Color3.fromRGB(14, 16, 26), card = Color3.fromRGB(30, 33, 48), txt = Color3.fromRGB(235, 238, 248),
+	mut = Color3.fromRGB(140, 146, 170), acc = Color3.fromRGB(60, 120, 255), off = Color3.fromRGB(58, 62, 84),
+}
+local W, HEAD, BODY = 236, 30, 180
+local function mk(cls, props, parent)
+	local o = Instance.new(cls)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+local function round(o, r)
+	mk("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+	return o
+end
+local gui = keep(mk("ScreenGui", { Name = "BLRAutoDribble", ResetOnSpawn = false, DisplayOrder = 40 }))
+local panel = round(mk("Frame", {
+	Size = UDim2.fromOffset(W, S.collapsed and HEAD or HEAD + BODY), Position = UDim2.new(0, 12, 0.5, -90),
+	BackgroundColor3 = COL.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true }, gui), 12)
+mk("UIStroke", { Color = COL.acc, Thickness = 1.5, Transparency = 0.4 }, panel)
+local head = mk("Frame", { Size = UDim2.new(1, 0, 0, HEAD), BackgroundTransparency = 1, Active = true }, panel)
+mk("TextLabel", { Text = "Auto Dribble", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = COL.txt,
+	TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -80, 1, 0) }, head)
+local body = mk("Frame", { Position = UDim2.fromOffset(0, HEAD), Size = UDim2.new(1, 0, 0, BODY),
+	BackgroundTransparency = 1, Visible = not S.collapsed }, panel)
+
+local function hbtn(text, x, cb)
+	local b = round(mk("TextButton", { Text = text, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = COL.mut,
+		BackgroundColor3 = COL.card, Size = UDim2.fromOffset(26, 22), Position = UDim2.new(1, x, 0, 4) }, head), 6)
+	keep(b.Activated:Connect(cb))
+	return b
+end
+local colBtn
+local function applyCollapse()
+	body.Visible = not S.collapsed
+	panel.Size = UDim2.fromOffset(W, S.collapsed and HEAD or HEAD + BODY)
+	colBtn.Text = S.collapsed and "+" or "–"
+end
+colBtn = hbtn("–", -64, function()
+	S.collapsed = not S.collapsed
+	applyCollapse()
+	saveCfg()
+end)
+hbtn("✕", -34, function() unload() end)
+applyCollapse()
+
+local function drag(handle, target) -- arrastrar con dedo o ratón
+	local on, s0, p0 = false, nil, nil
+	keep(handle.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			on, s0, p0 = true, i.Position, target.Position
+			local cn
+			cn = i.Changed:Connect(function()
+				if i.UserInputState == Enum.UserInputState.End then
+					cn:Disconnect()
+					on = false
+				end
+			end)
+		end
+	end))
+	keep(UIS.InputChanged:Connect(function(i)
+		if on and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			local d = i.Position - s0
+			target.Position = UDim2.new(p0.X.Scale, p0.X.Offset + d.X, p0.Y.Scale, p0.Y.Offset + d.Y)
+		end
+	end))
+end
+drag(head, panel)
+
+local paints = {}
+local function card(y)
+	return round(mk("Frame", { Size = UDim2.new(1, -12, 0, 28), Position = UDim2.fromOffset(6, y),
+		BackgroundColor3 = COL.card, BorderSizePixel = 0 }, body), 8)
+end
+local function rowLabel(parent, w)
+	return mk("TextLabel", { Text = "", Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = COL.txt,
+		TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, w, 1, 0) }, parent)
+end
+local function toggleRow(y, text, key)
+	local r = card(y)
+	rowLabel(r, -64).Text = text
+	local sw = round(mk("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(38, 18),
+		Position = UDim2.new(1, -46, 0.5, -9), BackgroundColor3 = COL.off }, r), 9)
+	local knob = round(mk("Frame", { Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0 }, sw), 7)
+	paints[#paints + 1] = function()
+		sw.BackgroundColor3 = S[key] and COL.acc or COL.off
+		knob.Position = UDim2.fromOffset(S[key] and 22 or 2, 2)
+	end
+	keep(sw.Activated:Connect(function()
+		S[key] = not S[key]
+		saveCfg()
+		refresh()
+	end))
+end
+toggleRow(4, "Auto Dribble", "Enabled")
+toggleRow(36, "Extender efecto", "chain")
+
+local stepRow = card(68)
+local stepLbl = rowLabel(stepRow, -80)
+local function stepBtn(text, x, delta)
+	local b = round(mk("TextButton", { Text = text, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = COL.mut,
+		BackgroundColor3 = COL.card, Size = UDim2.fromOffset(26, 22), Position = UDim2.new(1, x, 0, 4) }, head), 6)
+	keep(b.Activated:Connect(cb))
+	return b
+end
+local colBtn
+local function applyCollapse()
+	body.Visible = not S.collapsed
+	panel.Size = UDim2.fromOffset(W, S.collapsed and HEAD or HEAD + BODY)
+	colBtn.Text = S.collapsed and "+" or "–"
+end
+colBtn = hbtn("–", -64, function()
+	S.collapsed = not S.collapsed
+	applyCollapse()
+	saveCfg()
+end)
+hbtn("✕", -34, function() unload() end)
+applyCollapse()
+
+local function drag(handle, target) -- arrastrar con dedo o ratón
+	local on, s0, p0 = false, nil, nil
+	keep(handle.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			on, s0, p0 = true, i.Position, target.Position
+			local cn
+			cn = i.Changed:Connect(function()
+				if i.UserInputState == Enum.UserInputState.End then
+					cn:Disconnect()
+					on = false
+				end
+			end)
+		end
+	end))
+	keep(UIS.InputChanged:Connect(function(i)
+		if on and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			local d = i.Position - s0
+			target.Position = UDim2.new(p0.X.Scale, p0.X.Offset + d.X, p0.Y.Scale, p0.Y.Offset + d.Y)
+		end
+	end))
+end
+drag(head, panel)
+
+local paints = {}
+local function card(y)
+	return round(mk("Frame", { Size = UDim2.new(1, -12, 0, 28), Position = UDim2.fromOffset(6, y),
+		BackgroundColor3 = COL.card, BorderSizePixel = 0 }, body), 8)
+end
+local function rowLabel(parent, w)
+	return mk("TextLabel", { Text = "", Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = COL.txt,
+		TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, w, 1, 0) }, parent)
+end
+local function toggleRow(y, text, key)
+	local r = card(y)
+	rowLabel(r, -64).Text = text
+	local sw = round(mk("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(38, 18),
+		Position = UDim2.new(1, -46, 0.5, -9), BackgroundColor3 = COL.off }, r), 9)
+	local knob = round(mk("Frame", { Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0 }, sw), 7)
+	paints[#paints + 1] = function()
+		sw.BackgroundColor3 = S[key] and COL.acc or COL.off
+		knob.Position = UDim2.fromOffset(S[key] and 22 or 2, 2)
+	end
+	keep(sw.Activated:Connect(function()
+		S[key] = not S[key]
+		saveCfg()
+		refresh()
+	end))
+end
+toggleRow(4, "Auto Dribble", "Enabled")
+toggleRow(36, "Extender efecto", "chain")
+
+local stepRow = card(68)
+local stepLbl = rowLabel(stepRow, -80)
+local function stepBtn(text, x, delta)
+	local b = round(mk("TextButton", { Text = text, Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = COL.txt,
+		BackgroundColor3 = COL.off, Size = UDim2.fromOffset(28, 20), Position = UDim2.new(1, x, 0.5, -10) }, stepRow), 6)
+	keep(b.Activated:Connect(function()
+		S.extend = math.clamp(S.extend + delta, 0, 5)
+		saveCfg()
+		refresh()
+	end))
+end
+stepBtn("-", -68, -0.5)
+stepBtn("+", -36, 0.5)
+
+local function actBtn(pos, text, cb)
+	local b = round(mk("TextButton", { Text = text, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = COL.txt,
+		BackgroundColor3 = COL.card, Size = UDim2.new(0.5, -9, 0, 28), Position = pos }, body), 8)
+	keep(b.Activated:Connect(cb))
+end
+actBtn(UDim2.new(0, 6, 0, 100), "Calibrar", calibrate)
+actBtn(UDim2.new(0.5, 3, 0, 100), "Informe", report)
+local status = mk("TextLabel", { Text = "", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = COL.mut,
+	TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+	BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 134), Size = UDim2.new(1, -24, 0, 42) }, body)
+
+refresh = function()
+	for _, p in ipairs(paints) do p() end
+	stepLbl.Text = string.format("Extra: %.1f s", S.extend)
+	local t = statusText()
+	if status.Text ~= t then status.Text = t end
 end
 
--- Velocidad del rival: la del motor, o estimada con su posición si el motor no la da
-local function velocityOf(p, r, now)
-    local v = r.AssemblyLinearVelocity
-    local s = samples[p]
-    local est = Vector3.new(0, 0, 0)
-    if s and now > s.t then est = (r.Position - s.pos) / (now - s.t) end
-    samples[p] = { pos = r.Position, t = now }
-    return v.Magnitude >= est.Magnitude and v or est
-end
-
--- Toma la posición/velocidad de todos los rivales en cada frame (hace falta para estimar la velocidad)
-local function sampleOpponents(now)
-    local list = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if isOpponent(p) then
-            local c = p.Character
-            local r = c and c:FindFirstChild("HumanoidRootPart")
-            if r then list[#list + 1] = { p = p, c = c, r = r, v = velocityOf(p, r, now) } end
-        end
-    end
-    return list
-end
-
--- Evalúa a un rival: devuelve { dist, closing, t } o nil si no es una amenaza
-local function threatOf(e)
-    local offset = root.Position - e.r.Position
-    local dist = offset.Magnitude
-    if dist > Cfg.range or dist < 0.05 then return nil end
-    if not isSliding(e.p, e.c) then return nil end
-
-    local dir = offset.Unit
-    local myVel = root.AssemblyLinearVelocity
-    local closing = e.v:Dot(dir) - myVel:Dot(dir)
-    local t = closing > 0.5 and dist / closing or math.huge
-
-    if Cfg.Mode == "smart" then
-        if closing < Cfg.MinClosing then return nil end
-        if t > Cfg.LeadTime and dist > Cfg.NearDistance then return nil end
-    end
-    return { player = e.p, dist = dist, closing = closing, t = t }
-end
-
-local function playAnimation(dist)
-    if not (Anims and Anims.Dribbles and humanoid) then return end
-    local stats = LP:FindFirstChild("PlayerStats")
-    local style = stats and stats:FindFirstChild("Style")
-    style = style and style.Value
-    local id = style and Anims.Dribbles[style]
-    if not id then return end
-
-    local t = trackCache[style]
-    if not t then
-        local a = Instance.new("Animation")
-        a.AnimationId = id
-        local animator = humanoid:FindFirstChildOfClass("Animator") or humanoid
-        t = animator:LoadAnimation(a)
-        trackCache[style] = t
-    end
-    t:Play(0.05, 1, math.clamp(1 + (10 - dist) / 10, 1, 2))
-end
-
-local function snapBall()
-    if not Cfg.SnapBall then return end
-    local f = workspace:FindFirstChild("Football")
-    local ball = f and (f:IsA("BasePart") and f or f:FindFirstChildWhichIsA("BasePart"))
-    if ball and (ball.Position - root.Position).Magnitude <= Cfg.SnapMaxDistance then
-        ball.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-        ball.CFrame = root.CFrame * CFrame.new(0, -2.5, 0)
-    end
-end
-
-local function dribble(threat)
-    lastFire = tick()
-    if Cfg.Debug then
-        print(string.format("[AutoDribble] %s a %.1f st, se acerca a %.0f st/s, llega en %.2fs",
-            threat.player.Name, threat.dist, threat.closing, threat.t))
-    end
-    pcall(function() remote:FireServer() end)
-    pcall(playAnimation, threat.dist)
-    pcall(snapBall)
-end
-
-track(RunService.Heartbeat:Connect(function()
-    if not running then return end
-    local now = tick()
-    local opponents = sampleOpponents(now)
-    if not (Cfg.Enabled and remote and char and root and root.Parent) then return end
-    if now - lastFire < Cfg.Cooldown or not hasBall() then return end
-
-    -- la amenaza más inminente (menor tiempo de llegada; a igualdad, la más cercana)
-    local best
-    for _, e in ipairs(opponents) do
-        local th = threatOf(e)
-        if th and (not best or th.t < best.t or (th.t == best.t and th.dist < best.dist)) then best = th end
-    end
-    if best then dribble(best) end
+keep(UIS.InputBegan:Connect(function(i, gp)
+	if gp then return end
+	if i.KeyCode == S.key then
+		S.Enabled = not S.Enabled
+		saveCfg()
+		refresh()
+	elseif i.KeyCode == S.panelKey then
+		gui.Enabled = not gui.Enabled
+	end
 end))
 
-track(Players.PlayerRemoving:Connect(function(p) samples[p] = nil end))
+local okp = guard("gui", function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+if not okp or not gui.Parent then gui.Parent = L:WaitForChild("PlayerGui", 10) end
 
-function Cfg.stop()
-    if not running then return end
-    running = false
-    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-    print("[AutoDribble] detenido")
+-- 12) DESCARGA Y ARRANQUE -------------------------------------------------------------------------
+unload = function()
+	if dead then return end
+	dead = true
+	chain = nil
+	if HK and HK.fn == hookFn then HK.fn = nil end -- el hook queda inerte (paso directo) sin pisar hooks de otros scripts
+	sweep(ctrash)
+	for _, t in pairs(tracks) do guard("limpieza", function() t:Stop() end) end
+	sweep(trash)
+	print("[AutoDribble] descargado")
 end
--- =====================================================
--- AUTO DRIBBLE v2 — regatea solo cuando un rival se lanza
--- =====================================================
-local function startAutoDribble()
-    if getgenv().AutoDribble and getgenv().AutoDribble.stop then
-        pcall(getgenv().AutoDribble.stop)
-    end
+S.unload, S.stop, S.report, S.calibrate = unload, unload, report, calibrate
 
-    local Players = game:GetService("Players")
-    local RunService = game:GetService("RunService")
-    local RS = game:GetService("ReplicatedStorage")
-    local LP = Players.LocalPlayer or Players.PlayerAdded:Wait()
-
-    local Cfg = {
-        Enabled = true,
-        range = 30,
-        Mode = "smart",
-        LeadTime = 0.6,
-        NearDistance = 10,
-        MinClosing = 6,
-        Cooldown = 0.6,
-        SnapBall = true,
-        SnapMaxDistance = 15,
-        IgnoreTeammates = true,
-        WalkSpeedFallback = true,
-        AnimationCheck = true,
-        SlideAnim = "slid",
-        Debug = false,
-    }
-    local old = getgenv().AutoDribbleSettings
-    if type(old) == "table" then
-        for k, v in pairs(old) do if Cfg[k] ~= nil then Cfg[k] = v end end
-    end
-    getgenv().AutoDribbleSettings = Cfg
-    getgenv().AutoDribble = Cfg
-
-    local running = true
-    local conns = {}
-    local char, root, humanoid
-    local remote, Anims
-    local trackCache = {}
-    local lastFire, warned = 0, {}
-    local samples = {}
-
-    local function track(c) conns[#conns + 1] = c return c end
-    local function warnOnce(key, msg)
-        if not warned[key] then warned[key] = true warn("[AutoDribble] " .. msg) end
-    end
-
-    task.spawn(function()
-        local ok, r = pcall(function()
-            return RS:WaitForChild("Packages", 10):WaitForChild("Knit", 10):WaitForChild("Services", 10)
-                :WaitForChild("BallService", 10):WaitForChild("RE", 10):WaitForChild("Dribble", 10)
-        end)
-        if ok and r then remote = r else warnOnce("remote", "no encontré el remoto Dribble del juego") end
-
-        local okA, mod = pcall(function() return require(RS:WaitForChild("Assets", 10):WaitForChild("Animations", 10)) end)
-        if okA then Anims = mod else warnOnce("anims", "no pude cargar las animaciones del juego (se regatea sin animación)") end
-    end)
-
-    local function bind(c)
-        char = c
-        root = c:WaitForChild("HumanoidRootPart", 10)
-        humanoid = c:WaitForChild("Humanoid", 10)
-        trackCache = {}
-    end
-    if LP.Character then task.spawn(bind, LP.Character) end
-    track(LP.CharacterAdded:Connect(bind))
-
-    local function hasBall()
-        local vals = char and char:FindFirstChild("Values")
-        local hb = vals and vals:FindFirstChild("HasBall")
-        return hb ~= nil and hb.Value == true
-    end
-
-    local function isOpponent(p)
-        if p == LP then return false end
-        if not Cfg.IgnoreTeammates then return true end
-        if LP.Team and p.Team then return LP.Team ~= p.Team end
-        return true
-    end
-
-    local function isSliding(p, c)
-        local vals = c:FindFirstChild("Values")
-        local v = vals and vals:FindFirstChild("Sliding")
-        if v and v.Value == true then return true end
-
-        local hum = c:FindFirstChildOfClass("Humanoid")
-        if Cfg.AnimationCheck and hum then
-            local animator = hum:FindFirstChildOfClass("Animator")
-            if animator then
-                for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
-                    local n = string.lower(t.Name .. " " .. (t.Animation and t.Animation.Name or ""))
-                    if string.find(n, Cfg.SlideAnim, 1, true) then return true end
-                end
-            end
-        end
-        if Cfg.WalkSpeedFallback and hum then
-            return hum.MoveDirection.Magnitude > 0 and hum.WalkSpeed == 0
-        end
-        return false
-    end
-
-    local function velocityOf(p, r, now)
-        local v = r.AssemblyLinearVelocity
-        local s = samples[p]
-        local est = Vector3.new(0, 0, 0)
-        if s and now > s.t then est = (r.Position - s.pos) / (now - s.t) end
-        samples[p] = { pos = r.Position, t = now }
-        return v.Magnitude >= est.Magnitude and v or est
-    end
-
-    local function sampleOpponents(now)
-        local list = {}
-        for _, p in ipairs(Players:GetPlayers()) do
-            if isOpponent(p) then
-                local c = p.Character
-                local r = c and c:FindFirstChild("HumanoidRootPart")
-                if r then list[#list + 1] = { p = p, c = c, r = r, v = velocityOf(p, r, now) } end
-            end
-        end
-        return list
-    end
-
-    local function threatOf(e)
-        local offset = root.Position - e.r.Position
-        local dist = offset.Magnitude
-        if dist > Cfg.range or dist < 0.05 then return nil end
-        if not isSliding(e.p, e.c) then return nil end
-
-        local dir = offset.Unit
-        local myVel = root.AssemblyLinearVelocity
-        local closing = e.v:Dot(dir) - myVel:Dot(dir)
-        local t = closing > 0.5 and dist / closing or math.huge
-
-        if Cfg.Mode == "smart" then
-            if closing < Cfg.MinClosing then return nil end
-            if t > Cfg.LeadTime and dist > Cfg.NearDistance then return nil end
-        end
-        return { player = e.p, dist = dist, closing = closing, t = t }
-    end
-
-    local function playAnimation(dist)
-        if not (Anims and Anims.Dribbles and humanoid) then return end
-        local stats = LP:FindFirstChild("PlayerStats")
-        local style = stats and stats:FindFirstChild("Style")
-        style = style and style.Value
-        local id = style and Anims.Dribbles[style]
-        if not id then return end
-
-        local t = trackCache[style]
-        if not t then
-            local a = Instance.new("Animation")
-            a.AnimationId = id
-            local animator = humanoid:FindFirstChildOfClass("Animator") or humanoid
-            t = animator:LoadAnimation(a)
-            trackCache[style] = t
-        end
-        t:Play(0.05, 1, math.clamp(1 + (10 - dist) / 10, 1, 2))
-    end
-
-    local function snapBall()
-        if not Cfg.SnapBall then return end
-        local f = workspace:FindFirstChild("Football")
-        local ball = f and (f:IsA("BasePart") and f or f:FindFirstChildWhichIsA("BasePart"))
-        if ball and (ball.Position - root.Position).Magnitude <= Cfg.SnapMaxDistance then
-            ball.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-            ball.CFrame = root.CFrame * CFrame.new(0, -2.5, 0)
-        end
-    end
-
-    local function dribble(threat)
-        lastFire = tick()
-        if Cfg.Debug then
-            print(string.format("[AutoDribble] %s a %.1f st, se acerca a %.0f st/s, llega en %.2fs",
-                threat.player.Name, threat.dist, threat.closing, threat.t))
-        end
-        pcall(function() remote:FireServer() end)
-        pcall(playAnimation, threat.dist)
-        pcall(snapBall)
-    end
-
-    track(RunService.Heartbeat:Connect(function()
-        if not running then return end
-        local now = tick()
-        local opponents = sampleOpponents(now)
-        if not (Cfg.Enabled and remote and char and root and root.Parent) then return end
-        if now - lastFire < Cfg.Cooldown or not hasBall() then return end
-
-        local best
-        for _, e in ipairs(opponents) do
-            local th = threatOf(e)
-            if th and (not best or th.t < best.t or (th.t == best.t and th.dist < best.dist)) then best = th end
-        end
-        if best then dribble(best) end
-    end))
-
-    track(Players.PlayerRemoving:Connect(function(p) samples[p] = nil end))
-
-    function Cfg.stop()
-        if not running then return end
-        running = false
-        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-        print("[AutoDribble] detenido")
-    end
-
-    print("[AutoDribble] v2 cargado · modo " .. Cfg.Mode .. " (Nova Hub)")
-end
-
-local function stopAutoDribble()
-    if getgenv().AutoDribble and getgenv().AutoDribble.stop then
-        pcall(getgenv().AutoDribble.stop)
-    end
-end
-
-makeCard("Auto Dribble", "Regatea solo vs rivales que se lanzan", "⚽", function(on)
-    if on then
-        startAutoDribble()
-        notify("Auto Dribble activado", C.Green)
-    else
-        stopAutoDribble()
-        notify("Auto Dribble desactivado", C.Red)
-    end
-end)
-
-
--- ===== Ejemplo: agrega más scripts así =====
--- makeCard("Speed Hack", "Aumenta tu velocidad", "⚡", function(on)
---     if on then
---         -- cargar script
---         notify("Speed activado", C.Green)
---     else
---         -- descargar script
---         notify("Speed desactivado", C.Red)
---     end
--- end)
-
-
-print("[Nova Hub] Cargado ✦")
-notify("Nova Hub v1.0 listo", C.Accent)
+keep(RunService.Heartbeat:Connect(function(dt) guard("latido", onBeat, dt) end))
+keep(L.CharacterAdded:Connect(function(c) task.spawn(bindChar, c) end))
+if L.Character then task.spawn(bindChar, L.Character) end
+discover()
+refresh()
+print("[AutoDribble] listo · F7 on/off · F9 panel · AutoDribbleSettings.report()")
+            
