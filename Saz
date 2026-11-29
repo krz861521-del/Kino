@@ -50,6 +50,7 @@ local Settings = {
     TPInterval = 0.4,
     AutoSteal = false,
     StealRange = 9,
+    TackleKey = "E",
     InvertGoal = false,
     Speed = false,
     WalkSpeed = 28,
@@ -127,6 +128,7 @@ end
 local weak = {__mode = "k"}
 local ballCandidates = setmetatable({}, weak)
 local goalParts = setmetatable({}, weak)
+local ballShape = setmetatable({}, weak)
 local ballSizes = setmetatable({}, weak)
 local hitboxOriginals = setmetatable({}, weak)
 
@@ -189,6 +191,12 @@ local function consider(inst)
         if inst:IsA("BasePart") and looksLikeGoal(inst) then
             goalParts[inst] = true
         end
+        if inst:IsA("Part") and inst.Shape == Enum.PartType.Ball and inst.Size.X >= 1.5 and inst.Size.X <= 8 then
+            local m = inst:FindFirstAncestorOfClass("Model")
+            if not (m and Players:GetPlayerFromCharacter(m)) then
+                ballShape[inst] = true
+            end
+        end
     end
 end
 
@@ -209,6 +217,7 @@ track(Workspace.DescendantAdded:Connect(consider))
 track(Workspace.DescendantRemoving:Connect(function(inst)
     ballCandidates[inst] = nil
     goalParts[inst] = nil
+    ballShape[inst] = nil
 end))
 
 local function resolveBallPart(inst)
@@ -240,8 +249,57 @@ local function getBall()
             end
         end
     end
+    if not best then
+        for inst in pairs(ballShape) do
+            if inst.Parent and not inst.Anchored then
+                local score = (inst.Position - origin).Magnitude
+                if not bestScore or score < bestScore then
+                    best, bestScore = inst, score
+                end
+            end
+        end
+    end
     cachedBall, cachedAt = best, now
     return best
+end
+
+local ownerKeys = {"owner", "holder", "possess", "carrier", "controller"}
+local ownerCache, ownerCacheAt, ownerCacheBall = false, 0, nil
+local function ownedByMe(ball)
+    local now = os.clock()
+    if ownerCacheBall == ball and now - ownerCacheAt < 0.1 then
+        return ownerCache
+    end
+    local function isMe(v)
+        return v == LocalPlayer or v == LocalPlayer.Character or v == LocalPlayer.Name
+            or v == LocalPlayer.UserId or v == LocalPlayer.DisplayName
+    end
+    local function keyed(name)
+        local ln = name:lower()
+        for _, k in ipairs(ownerKeys) do
+            if ln:find(k, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+    local res = false
+    for _, inst in ipairs({ball, ball.Parent}) do
+        if inst and inst ~= Workspace and not res then
+            for k, v in pairs(inst:GetAttributes()) do
+                if keyed(k) and isMe(v) then
+                    res = true
+                end
+            end
+            for _, c in ipairs(inst:GetChildren()) do
+                if (c:IsA("ObjectValue") or c:IsA("StringValue") or c:IsA("IntValue")) and keyed(c.Name) and isMe(c.Value) then
+                    res = true
+                end
+            end
+        end
+    end
+    ownerCache, ownerCacheAt, ownerCacheBall = res, now, ball
+    return res
 end
 
 local spawnPos
@@ -335,13 +393,14 @@ local function countGoalParts()
     return n
 end
 
-local function click(hold)
+local function click(hold, sx, sy)
     local vp = Camera.ViewportSize
+    sx, sy = sx or (vp.X - 6), sy or (vp.Y * 0.5)
     pcall(function()
         if okVIM and VirtualInputManager then
-            VirtualInputManager:SendMouseButtonEvent(vp.X - 6, vp.Y * 0.5, 0, true, game, 1)
+            VirtualInputManager:SendMouseButtonEvent(sx, sy, 0, true, game, 1)
             task.wait(hold)
-            VirtualInputManager:SendMouseButtonEvent(vp.X - 6, vp.Y * 0.5, 0, false, game, 1)
+            VirtualInputManager:SendMouseButtonEvent(sx, sy, 0, false, game, 1)
         elseif mouse1press and mouse1release then
             mouse1press()
             task.wait(hold)
@@ -350,8 +409,28 @@ local function click(hold)
     end)
 end
 
+local function pressKey(name, hold)
+    local ok, err = pcall(function()
+        local kc = Enum.KeyCode[name]
+        if okVIM and VirtualInputManager then
+            VirtualInputManager:SendKeyEvent(true, kc, false, game)
+            task.wait(hold)
+            VirtualInputManager:SendKeyEvent(false, kc, false, game)
+        elseif keypress and keyrelease then
+            keypress(kc.Value)
+            task.wait(hold)
+            keyrelease(kc.Value)
+        end
+    end)
+    if not ok then
+        warn("[BLRHub] pressKey " .. tostring(name) .. ": " .. tostring(err))
+    end
+end
+
 local shooting = false
 local shotUntil = 0
+local aimWorld
+local lastErr, lastErrAt = nil, 0
 
 local function aimPointFor(goalPos, fromPos)
     local flat = (goalPos - fromPos) * Vector3.new(1, 0, 1)
@@ -369,25 +448,43 @@ local function aimPointFor(goalPos, fromPos)
 end
 
 local function shoot(goalPos)
-    pcall(function()
+    shotUntil = os.clock() + 1.5
+    local ok, err = pcall(function()
         local hrp, ball = getHRP(), getBall()
         if not hrp or not ball then
             return
         end
         local aim = aimPointFor(goalPos, ball.Position)
         hrp.CFrame = CFrame.lookAt(hrp.Position, Vector3.new(aim.X, hrp.Position.Y, aim.Z))
-        click(Settings.ShotHold)
+        aimWorld = aim
+        RunService.RenderStepped:Wait()
+        RunService.RenderStepped:Wait()
+        local sx, sy
+        local v, onScreen = Camera:WorldToViewportPoint(aim)
+        if onScreen and v.Z > 0 then
+            sx, sy = v.X, v.Y
+        end
+        local base = ball.AssemblyLinearVelocity.Magnitude
+        click(Settings.ShotHold, sx, sy)
+        aimWorld = nil
         if Settings.RedirectBall then
-            task.wait(0.04)
-            local b = getBall()
-            if b then
-                local dir = aim - b.Position
-                if dir.Magnitude > 1 then
-                    b.AssemblyLinearVelocity = dir.Unit * Settings.ShotPower + Vector3.new(0, 4, 0)
+            for _ = 1, 20 do
+                task.wait(0.03)
+                local b = getBall()
+                if b and b.AssemblyLinearVelocity.Magnitude > math.max(30, base + 20) then
+                    local dir = aim - b.Position
+                    if dir.Magnitude > 1 then
+                        b.AssemblyLinearVelocity = dir.Unit * Settings.ShotPower + Vector3.new(0, 4, 0)
+                    end
+                    break
                 end
             end
         end
     end)
+    aimWorld = nil
+    if not ok then
+        warn("[BLRHub] shoot: " .. tostring(err))
+    end
     shotUntil = os.clock() + 0.8
     shooting = false
 end
@@ -454,12 +551,24 @@ local function restoreHitboxes()
 end
 
 local stamTop = {}
+local stamSkip = {"max", "regen", "drain", "cost", "rate", "delay", "cooldown", "speed", "gain", "recover", "multi", "use", "consum"}
+local function isStaminaName(ln)
+    if not ln:find("stam", 1, true) then
+        return false
+    end
+    for _, w in ipairs(stamSkip) do
+        if ln:find(w, 1, true) then
+            return false
+        end
+    end
+    return true
+end
 local function maintainStamina()
-    for _, root in ipairs({LocalPlayer, LocalPlayer.Character}) do
+    for _, root in ipairs({LocalPlayer, LocalPlayer.Character, getHum()}) do
         if root then
             for name, v in pairs(root:GetAttributes()) do
                 local ln = name:lower()
-                if typeof(v) == "number" and ln:find("stamina") and not ln:find("max") then
+                if typeof(v) == "number" and isStaminaName(ln) then
                     local mx = root:GetAttribute("Max" .. name) or root:GetAttribute(name .. "Max") or root:GetAttribute("MaxStamina")
                     local key = root:GetFullName() .. ":" .. name
                     local top = (typeof(mx) == "number" and mx) or stamTop[key] or ((v <= 1) and 1 or 100)
@@ -473,7 +582,7 @@ local function maintainStamina()
             for _, d in ipairs(root:GetDescendants()) do
                 if (d:IsA("NumberValue") or d:IsA("IntValue")) then
                     local ln = d.Name:lower()
-                    if ln:find("stamina") and not ln:find("max") then
+                    if isStaminaName(ln) then
                         local mx = d.Parent and (d.Parent:FindFirstChild("Max" .. d.Name) or d.Parent:FindFirstChild("MaxStamina"))
                         local mv = mx and (mx:IsA("NumberValue") or mx:IsA("IntValue")) and mx.Value or nil
                         local key = d:GetFullName()
@@ -567,7 +676,7 @@ local function setFly(on)
         flyBV:Destroy()
         flyBV = nil
     end
-    if on then
+   if on then
         local hrp = getHRP()
         if hrp then
             flyBV = Instance.new("BodyVelocity")
@@ -623,7 +732,6 @@ local function applyFullBright(on)
         lightingOrig = nil
     end
 end
-
 local origFOV = Camera.FieldOfView
 
 local Theme = {
@@ -728,7 +836,7 @@ local function updateESP()
                         FillTransparency = 0.65,
                         OutlineTransparency = 0,
                         DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
-                    }, Holder)
+}, Holder)
                     local bb = new("BillboardGui", {
                         Adornee = char:FindFirstChild("Head") or pHRP,
                         Size = UDim2.fromOffset(180, 40),
@@ -828,7 +936,7 @@ local function updateBallVisuals()
             destroyTracer()
             att0 = new("Attachment", {}, hrp)
             att1 = new("Attachment", {}, ball)
-            beam = new("Beam", {
+           beam = new("Beam", {
                 Width0 = 0.15,
                 Width1 = 0.15,
                 FaceCamera = true,
@@ -842,7 +950,7 @@ local function updateBallVisuals()
             att0.Parent = hrp
         end
         if att1.Parent ~= ball then
-att1.Parent = ball
+            att1.Parent = ball
         end
         beam.Attachment0 = att0
         beam.Attachment1 = att1
@@ -904,13 +1012,13 @@ local function step(dt)
 
     if alivePlayer and hrp and ball then
         local dist = (ball.Position - hrp.Position).Magnitude
-        local owned = (char and ball:IsDescendantOf(char)) or dist <= 8
+        local owned = ownedByMe(ball) or (char and ball:IsDescendantOf(char)) or dist <= 8
 
-        if Settings.BallMagnet and not ball.Anchored and now >= shotUntil and dist <= Settings.MagnetRange then
+        if active("BallMagnet") and not ball.Anchored and now >= shotUntil and dist <= Settings.MagnetRange then
             local target = hrp.Position + hrp.CFrame.LookVector * 3 - Vector3.new(0, 3 - ball.Size.Y / 2, 0)
             local delta = target - ball.Position
             if delta.Magnitude > 0.6 then
-                ball.AssemblyLinearVelocity = delta.Unit * math.min(Settings.MagnetPower, delta.Magnitude * 10)
+ball.AssemblyLinearVelocity = delta.Unit * math.min(Settings.MagnetPower, delta.Magnitude * 10)
             end
         end
 
@@ -970,7 +1078,7 @@ local function step(dt)
             lastSteal = now
             local carrier, carrierDist
             for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= LocalPlayer and isEnemy(p) and p.Character then
+if p ~= LocalPlayer and isEnemy(p) and p.Character then
                     local r = p.Character:FindFirstChild("HumanoidRootPart")
                     if r then
                         local d = (r.Position - ball.Position).Magnitude
@@ -985,7 +1093,7 @@ local function step(dt)
                 local d = (carrier.Position - hrp.Position).Magnitude
                 if d <= Settings.StealRange and now - lastTackle > 0.5 then
                     lastTackle = now
-                    task.spawn(click, 0.05)
+                    task.spawn(pressKey, Settings.TackleKey, 0.05)
                 end
             end
         end
@@ -1031,7 +1139,14 @@ end
 
 track(RunService.Heartbeat:Connect(function(dt)
     if alive then
-        pcall(step, dt)
+        local ok, err = pcall(step, dt)
+        if not ok then
+            local t = os.clock()
+            if err ~= lastErr or t - lastErrAt > 5 then
+                lastErr, lastErrAt = err, t
+                warn("[BLRHub] step: " .. tostring(err))
+            end
+        end
     end
 end))
 
@@ -1056,7 +1171,9 @@ RunService:BindToRenderStep("BLR_Camera", Enum.RenderPriority.Camera.Value + 1, 
     if Settings.FOVOn then
         Camera.FieldOfView = Settings.FOV
     end
-    if Settings.CamLockBall then
+    if aimWorld then
+        Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, aimWorld)
+    elseif Settings.CamLockBall then
         local ball = getBall()
         if ball then
             local cf = Camera.CFrame
@@ -1067,16 +1184,7 @@ end)
 
 track(UserInputService.JumpRequest:Connect(function()
     if alive and Settings.InfJump then
-        local hum = getHum()
-        if hum then
-            hum:ChangeState(Enum.HumanoidStateType.Jumping)
-        end
-end
-end))
-
-track(LocalPlayer.Idled:Connect(function()
-    if alive and Settings.AntiAFK then
-        pcall(function()
+pcall(function()
             VirtualUser:CaptureController()
             VirtualUser:ClickButton2(Vector2.new())
         end)
@@ -1160,12 +1268,12 @@ new("Frame", {
 local accentLine = new("Frame", {
     Position = UDim2.new(0, 0, 1, 0),
     Size = UDim2.new(1, 0, 0, 2),
-BackgroundColor3 = Theme.Accent,
+    BackgroundColor3 = Theme.Accent,
     BorderSizePixel = 0,
     ZIndex = 2,
 }, TopBar)
 new("UIGradient", {
-    Color = ColorSequence.new(Theme.Accent, Theme.Accent2),
+Color = ColorSequence.new(Theme.Accent, Theme.Accent2),
 }, accentLine)
 new("TextLabel", {
     BackgroundTransparency = 1,
@@ -1216,7 +1324,7 @@ local SideList = new("Frame", {
 }, Sidebar)
 new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, SideList)
 new("TextLabel", {
-AnchorPoint = Vector2.new(0, 1),
+    AnchorPoint = Vector2.new(0, 1),
     Position = UDim2.new(0, 0, 1, 0),
     Size = UDim2.new(1, 0, 0, 26),
     BackgroundTransparency = 1,
@@ -1251,7 +1359,7 @@ end
 local tabCount = 0
 local function CreateTab(name)
     tabCount += 1
-    local btn = new("TextButton", {
+local btn = new("TextButton", {
         Size = UDim2.new(1, 0, 0, 34),
         BackgroundColor3 = Theme.Element,
         BackgroundTransparency = 1,
@@ -1313,7 +1421,7 @@ local function Section(page, text)
         Position = UDim2.fromOffset(12, 0),
         Size = UDim2.new(1, -12, 1, 0),
         Font = Enum.Font.GothamBold,
-        TextSize = 11, 
+        TextSize = 11,
 TextColor3 = Theme.Muted,
         TextXAlignment = Enum.TextXAlignment.Left,
         Text = string.upper(text),
@@ -1402,7 +1510,7 @@ local function Slider(page, text, key, min, max, step, callback, suffix)
         Font = Enum.Font.GothamMedium,
         TextSize = 13,
         TextColor3 = Theme.Text,
-        TextXAlignment = Enum.TextXAlignment.Left,
+TextXAlignment = Enum.TextXAlignment.Left,
         Text = text,
     }, row)
     local valueLabel = new("TextLabel", {
@@ -1421,7 +1529,7 @@ local function Slider(page, text, key, min, max, step, callback, suffix)
         Text = "",
         Position = UDim2.new(0, 12, 0, 26),
         Size = UDim2.new(1, -24, 0, 22),
-AutoButtonColor = false,
+        AutoButtonColor = false,
     }, row)
     local bar = new("Frame", {
         AnchorPoint = Vector2.new(0, 0.5),
@@ -1528,7 +1636,7 @@ local function Dropdown(page, text, optionsFn, key, onSelect, placeholder)
         Size = UDim2.new(1, 0, 0, 38),
         BackgroundTransparency = 1,
         Text = "",
-AutoButtonColor = false,
+        AutoButtonColor = false,
         LayoutOrder = 0,
     }, holder)
     new("TextLabel", {
@@ -1626,7 +1734,7 @@ local function Keybind(page, text, key)
         Position = UDim2.fromOffset(12, 0),
         Size = UDim2.new(0.6, 0, 1, 0),
         Font = Enum.Font.GothamMedium,
-        TextSize = 13,
+TextSize = 13,
         TextColor3 = Theme.Text,
         TextXAlignment = Enum.TextXAlignment.Left,
         Text = text,
@@ -1809,6 +1917,7 @@ Toggle(AutoTab, "Auto TP to Ball", "AutoTPBall")
 Slider(AutoTab, "TP Interval", "TPInterval", 0.1, 1.5, 0.05, nil, "s")
 Toggle(AutoTab, "Auto Steal", "AutoSteal")
 Slider(AutoTab, "Steal Range", "StealRange", 4, 20, 1, nil, " st")
+Keybind(AutoTab, "Tackle Key", "TackleKey")
 Section(AutoTab, "Goal calibration")
 Button(AutoTab, "Mark My Side (stand at your spawn)", function()
     local hrp = getHRP()
@@ -1843,7 +1952,18 @@ end)
 Slider(PlayerTab, "Fly Speed", "FlySpeed", 20, 200, 5)
 Section(PlayerTab, "Survival")
 Toggle(PlayerTab, "Infinite Stamina", "InfStamina")
-Toggle(PlayerTab, "Anti Ragdoll", "AntiRagdoll")
+Toggle(PlayerTab, "Anti Ragdoll", "AntiRagdoll", function(v)
+    if not v then
+        local hum = getHum()
+        if hum then
+            for state in pairs(blockedStates) do
+                pcall(function()
+                    hum:SetStateEnabled(state, true)
+                end)
+            end
+        end
+    end
+end)
 Section(PlayerTab, "Combat")
 Toggle(PlayerTab, "Enemy Hitbox", "EnemyHitbox", function(v)
     if not v then
@@ -1881,6 +2001,14 @@ Button(TeleportTab, "Teleport to Enemy Goal", function()
     local e = (goals())
     if e then
         teleportTo(e)
+    else
+        notify("Teleport", "No goals detected")
+    end
+end)
+Button(TeleportTab, "Teleport to Own Goal", function()
+    local _, o = goals()
+    if o then
+        teleportTo(o)
     else
         notify("Teleport", "No goals detected")
     end
@@ -1963,7 +2091,7 @@ Unload = function()
     setFly(false)
     clearAllESP()
     destroyBallVisuals()
-    restoreHitboxes()
+restoreHitboxes()
     restoreBallSizes()
     applyFullBright(false)
     if Settings.FOVOn then
@@ -1971,7 +2099,7 @@ Unload = function()
     end
     pcall(function() Gui:Destroy() end)
     pcall(function() Holder:Destroy() end)
-env.BLRHub = nil
+    env.BLRHub = nil
 end
 
 env.BLRHub = {Unload = Unload}
