@@ -1,7 +1,13 @@
---[[ BLR Toolkit v1 · cliente · un solo hook, un solo panel
-	Módulos: Auto Goal (tiro a la esquina libre) · Auto Steal · Stamina · Anti-Stun · ESP
-	Todo se descubre en el juego (remotes, porterías, balón) y no se ejecuta código externo.
-	F8 muestra/oculta el panel · getgenv().BLRKit.report() copia el informe de diagnóstico ]]
+--[[ BLR · Auto Dribble v8 · cliente · mismas claves que getgenv().AutoDribbleSettings
+	Auto Dribble + Revenge (persigue y barre a quien te roba el balón) + Aura (marca al ladrón).
+	F7 dribble · F8 revenge · F9 aura · F10 panel · AutoDribbleSettings.report() copia el diagnóstico · .unload()
+	Corregido respecto a la versión anterior:
+	· WaitForChild sin timeout (cuelgue al reaparecer) · O() trataba como rival a ti y a tus compañeros sin equipos
+	· la persecución con Humanoid:Move en Heartbeat la pisaba el control del juego en cada frame (ahora RenderStep tras el input)
+	· el plan B de barrida hacía clic izquierdo (= tiro) en el borde de pantalla (ahora botón o tecla E; el remote solo al final)
+	· GetDescendants repetido y reintentos sin tope · Length = 0 reiniciaba la animación en bucle · G() sin pcall dentro de D()
+	· parpadeos de HasBall sumaban riñones falsos (debounce de 150 ms) · el Aura estaba en la config pero sin código
+	· sin panel para móvil ni descarga completa · bucles por frame sin protección ni límite de frecuencia ]]
 
 -- 1) SERVICIOS, JANITOR Y LOG ---------------------------------------------------------------------
 local Players = game:GetService("Players")
@@ -9,6 +15,7 @@ local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
 local L = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local ENV = getgenv and getgenv() or _G
 local dead = false
@@ -18,7 +25,7 @@ local function guard(tag, f, ...)
 	local ok, e = pcall(f, ...)
 	if not ok then
 		errs[tag] = (errs[tag] or 0) + 1
-		if errs[tag] <= 3 then warn("[BLRKit] " .. tag .. ": " .. tostring(e)) end
+		if errs[tag] <= 3 then warn("[AutoDribble] " .. tag .. ": " .. tostring(e)) end
 	end
 	return ok, e
 end
@@ -37,68 +44,84 @@ local function sweep(list)
 	end
 end
 
--- 2) AJUSTES Y PERSISTENCIA ------------------------------------------------------------------------
-local S = ENV.BLRKit
+-- 2) AJUSTES (mismas claves que antes) Y PERSISTENCIA ----------------------------------------------
+local S = ENV.AutoDribbleSettings
 if type(S) ~= "table" then
 	S = {}
-	ENV.BLRKit = S
+	ENV.AutoDribbleSettings = S
 end
-if type(S.unload) == "function" then guard("previo", S.unload) end
--- versiones anteriores de esta conversación que este hub reemplaza (evita hooks duplicados)
-for _, v in ipairs({ { "AutoAim", "stop", "preview" }, { "AntiRagdoll", "Stop", "Toggle" },
-	{ "ESP", "Stop", "Toggle" }, { "EXTRAS", "unload", "cfg" } }) do
-	local o = ENV[v[1]]
-	if type(o) == "table" and o[v[3]] ~= nil and type(o[v[2]]) == "function" then
-		guard("reemplazo " .. v[1], o[v[2]])
-	end
-end
+local preset = {} -- claves que ya tenías definidas: el archivo no las pisa
+for k in pairs(S) do preset[k] = true end
+if type(S.unload) == "function" then guard("previo", S.unload)
+elseif type(S.stop) == "function" then guard("previo", S.stop) end
 
 local DEF = {
-	goal = true, steal = true, stamina = true, stun = true, esp = false, -- módulos
-	goalMax = 150,      -- distancia máx. a la portería para actuar (studs)
-	goalDev = 80,       -- grados: si tu tiro original apunta más lejos de la portería, no se toca (pases, despejes)
-	goalH = 15,         -- alto del arco en studs (si los tiros altos se van por encima, bájalo)
-	goalSmart = true,   -- elige la esquina más lejana al portero rival
-	goalNoBox = false,  -- si Values.IsInEnemyBox no existe: actuar solo por distancia (puede apuntar a tu propia portería)
-	stealRange = 9,     -- alcance de la barrida automática (studs)
-	stealCone = 0.6,    -- cono frontal: 0.6 ≈ ±53°
-	stealCd = 1.5,      -- segundos entre barridas
-	stealLead = 0.12,   -- segundos de predicción del rival (se suma el ping)
-	panelKey = Enum.KeyCode.F8,
-	file = "BLR_Toolkit.json",
+	Enabled = true,
+	range = 30,         -- distancia máx. a la que se vigila una barrida
+	cooldown = 0.3,     -- seg. mínimos entre dribbles
+	approach = true,    -- solo reacciona si la barrida viene hacia ti
+	window = 0.45,      -- tiempo máx. al impacto para disparar (+ ping)
+	near = 8,           -- dentro de esta distancia ya cuenta como amenaza
+	hit = 7,            -- distancia mínima de paso para considerarla impacto
+	key = Enum.KeyCode.F7,
+	always = false,     -- reaccionar a cualquier rival cercano, no solo a quien barre
+	Revenge = true,
+	revengeRange = 12,  -- distancia a la que barres al ladrón
+	revengeTime = 8,    -- seg. máx. persiguiendo
+	rkey = Enum.KeyCode.F8,
+	kidneys = 0,
+	Aura = true,
+	auraShake = true,
+	auraText = "ROBADO",
+	auraColor = Color3.fromRGB(0, 170, 255),
+	auraKey = Enum.KeyCode.F9,
+	panelKey = Enum.KeyCode.F10,
+	collapsed = false,
+	file = "BLR_AutoDribble_v8.json",
 }
 for k, v in pairs(DEF) do
-	if S[k] == nil then S[k] = v end
+	if typeof(S[k]) ~= typeof(v) then S[k] = v end -- también corrige tipos erróneos
 end
-local SAVEB = { "goal", "steal", "stamina", "stun", "esp", "goalSmart", "collapsed" }
-local SAVEN = { goalMax = { 30, 300 }, goalH = { 8, 30 }, goalDev = { 20, 120 } }
+local LIM = { range = { 5, 200 }, cooldown = { 0.05, 5 }, window = { 0.1, 2 }, near = { 2, 30 }, hit = { 2, 30 },
+	revengeRange = { 4, 40 }, revengeTime = { 1, 30 }, kidneys = { 0, 1e9 } }
+local function clampAll()
+	for k, lim in pairs(LIM) do S[k] = math.clamp(S[k], lim[1], lim[2]) end
+	S.kidneys = math.floor(S.kidneys)
+end
+clampAll()
+local SAVEB = { "Enabled", "Revenge", "Aura", "auraShake", "always", "approach", "collapsed" }
+local SAVEN = { "range", "revengeRange", "revengeTime", "kidneys" }
 local function loadCfg()
 	if not (isfile and readfile and isfile(S.file)) then return end
 	local ok, d = pcall(function() return HttpService:JSONDecode(readfile(S.file)) end)
 	if not ok or type(d) ~= "table" then return end -- archivo corrupto: valores por defecto
 	for _, k in ipairs(SAVEB) do
-		if type(d[k]) == "boolean" then S[k] = d[k] end
+		if not preset[k] and type(d[k]) == "boolean" then S[k] = d[k] end
 	end
-	for k, lim in pairs(SAVEN) do
-		if type(d[k]) == "number" then S[k] = math.clamp(d[k], lim[1], lim[2]) end
+	for _, k in ipairs(SAVEN) do
+		if not preset[k] and type(d[k]) == "number" then S[k] = d[k] end
 	end
+	clampAll()
 end
 local function saveCfg()
 	if not writefile then return end
 	local d = {}
 	for _, k in ipairs(SAVEB) do d[k] = S[k] end
-	for k in pairs(SAVEN) do d[k] = S[k] end
+	for _, k in ipairs(SAVEN) do d[k] = S[k] end
 	guard("guardar", function() writefile(S.file, HttpService:JSONEncode(d)) end)
 end
 loadCfg()
 
 -- 3) ESTADO COMPARTIDO Y UTILIDADES ---------------------------------------------------------------
 local char, root, hum
-local vc = {}                      -- caché de Values.*
-local REM, goals = {}, {}          -- remotes descubiertos · [GoalLine] = true
-local pingV, pingAt = 0, -1e9
+local vc, tracks = {}, {}
+local remote, dribbles
 local ballC, ballAt = nil, -1e9
-local refresh, unload
+local pingV, pingAt = 0, -1e9
+local last = -1e9 -- último dribble
+local ST = { fired = 0, revenge = 0, tackles = 0, why = "iniciando" }
+local RV = { had = false, watch = 0, lastScan = 0, lastTk = 0, seen = 0, deadline = 0 }
+local refresh, unload, rvClear, guiObj
 refresh = function() end
 
 local function ping()
@@ -112,6 +135,12 @@ local function ping()
 end
 local function alive()
 	return char ~= nil and hum ~= nil and root ~= nil and hum.Parent ~= nil and root.Parent ~= nil and hum.Health > 0
+end
+local function badState() -- aturdido / ragdoll: no tiene sentido disparar ni perseguir
+	if hum.PlatformStand then return true end
+	local s = hum:GetState()
+	return s == Enum.HumanoidStateType.Dead or s == Enum.HumanoidStateType.Ragdoll
+		or s == Enum.HumanoidStateType.FallingDown
 end
 local function val(name) -- Values.<name> de tu personaje (nil si no existe)
 	local o = vc[name]
@@ -130,6 +159,7 @@ local function pval(p, name) -- Values.<name> de otro jugador
 	if o then return o.Value end
 	return nil
 end
+local function hasBall() return val("HasBall") == true end
 local function ball()
 	if ballC and ballC.Parent then return ballC end
 	local now = os.clock()
@@ -139,23 +169,14 @@ local function ball()
 	ballC = f and (f:IsA("BasePart") and f or f:FindFirstChild("Hitbox") or f:FindFirstChildWhichIsA("BasePart", true)) or nil
 	return ballC
 end
-local function why(t, s) t.why = s end
-
-local function bind(c) -- personaje nuevo
-	sweep(ctrash)
-	char, root, hum, vc = nil, nil, nil, {}
-	local r = c:WaitForChild("HumanoidRootPart", 10)
-	local h = c:WaitForChild("Humanoid", 10)
-	if dead or not (r and h) or L.Character ~= c then return end
-	char, root, hum = c, r, h
-	ckeep(c.DescendantAdded:Connect(function(d) -- las articulaciones de ragdoll se eliminan al nacer
-		if S.stun and d:IsA("BallSocketConstraint") then
-			task.defer(function() if d.Parent then d:Destroy() end end)
-		end
-	end))
+local function setWhy(s) ST.why = s end
+local function notify(text)
+	guard("notificacion", function()
+		StarterGui:SetCore("SendNotification", { Title = "Auto Dribble", Text = text, Duration = 3 })
+	end)
 end
 
--- 4) DESCUBRIMIENTO: remotes, porterías y balón ----------------------------------------------------
+-- 4) DESCUBRIMIENTO: remote Dribble, animaciones y plan B de barrida -------------------------------
 local function bfs(start, test, cap)
 	local q, h, n = { start }, 1, 0
 	while q[h] do
@@ -174,259 +195,63 @@ local function bfs(start, test, cap)
 	end
 	return nil
 end
-local function scanRemotes()
-	local list = {}
+local function isDribble(o, strict)
+	if not (o:IsA("RemoteEvent") or o:IsA("RemoteFunction")) then return false end
+	if not string.find(string.lower(o.Name), "dribble", 1, true) then return false end
+	return (not strict) or string.find(string.lower(o:GetFullName()), "ball", 1, true) ~= nil
+end
+local function findDribbles()
+	local function fromModule(m)
+		local ok, t = pcall(require, m)
+		if ok and type(t) == "table" and type(t.Dribbles) == "table" then return t.Dribbles end
+		return nil
+	end
+	local a = RS:FindFirstChild("Assets")
+	local m = a and a:FindFirstChild("Animations")
+	if m and m:IsA("ModuleScript") then
+		local d = fromModule(m)
+		if d then return d end
+	end
+	local found
 	bfs(RS, function(o)
-		if o:IsA("RemoteEvent") or o:IsA("RemoteFunction") then
-			list[#list + 1] = { o = o, n = string.lower(o.Name), p = string.lower(o:GetFullName()) }
+		if o:IsA("ModuleScript") and o.Name == "Animations" then
+			found = fromModule(o)
+			return found ~= nil
 		end
 		return false
 	end, 40000)
-	return list
+	return found
 end
-local function pick(list, name, hint) -- nombre exacto > contiene; ruta con `hint` > sin ella
-	local best, bs
-	for _, r in ipairs(list) do
-		if string.find(r.n, name, 1, true) then
-			local s = (r.n == name and 2 or 0) + ((hint and string.find(r.p, hint, 1, true)) and 1 or 0)
-			if not bs or s > bs then best, bs = r.o, s end
-		end
-	end
-	return best
-end
-local busy
-local function discover()
-	if busy or dead then return end
-	busy = true
+local busy, dAt = false, -1e9
+local function discover() -- máx. una búsqueda cada 30 s: nada de bucles de reintento sin tope
+	if busy or dead or os.clock() - dAt < 30 then return end
+	busy, dAt = true, os.clock()
 	task.spawn(function()
 		guard("descubrir", function()
-			for _ = 1, 5 do
+			for _ = 1, 6 do
 				if dead then return end
-				local list = scanRemotes()
-				if not (REM.shoot and REM.shoot.Parent) then REM.shoot = pick(list, "shoot", "ball") end
-				if not (REM.stamina and REM.stamina.Parent) then
-					REM.stamina = pick(list, "decreasestamina", "stamina") or pick(list, "decrease", "stamina")
-						or pick(list, "stamina", "stamina")
+				if not (remote and remote.Parent) then
+					local o = RS
+					for _, n in ipairs({ "Packages", "Knit", "Services", "BallService", "RE", "Dribble" }) do
+						o = o and o:FindFirstChild(n)
+					end
+					remote = o or bfs(RS, function(d) return isDribble(d, true) end, 40000)
+						or bfs(RS, function(d) return isDribble(d, false) end, 40000)
 				end
-				if REM.shoot and REM.stamina then return end
-				task.wait(4)
+				if not dribbles then dribbles = findDribbles() end
+				if remote and dribbles then return end
+				task.wait(3)
 			end
 		end)
 		busy = false
 	end)
 end
-local function considerGoal(d)
-	if d:IsA("BasePart") and string.lower(d.Name) == "goalline" then
-		local s = d.Size
-		if math.max(s.X, s.Z) >= 15 and s.Y <= 6 then goals[d] = true end
-	end
-end
-local function scanGoals()
-	task.spawn(function()
-		guard("porterias", function()
-			local g = workspace:FindFirstChild("Goals")
-			if g then bfs(g, function(o) considerGoal(o) return false end, 5000) end
-			if not next(goals) then bfs(workspace, function(o) considerGoal(o) return false end, 80000) end
-		end)
-	end)
-	keep(workspace.DescendantAdded:Connect(function(d) guard("goal+", considerGoal, d) end))
-	keep(workspace.DescendantRemoving:Connect(function(d) goals[d] = nil end))
-end
-
--- 5) HOOK ÚNICO DE __namecall ----------------------------------------------------------------------
--- Los handlers corren antes de la llamada original y devuelven: nil = paso directo · DROP = descartar
--- la llamada · tabla (table.pack) = argumentos sustituidos. Dentro no se usan métodos de Instance.
-local HK = ENV.__BLRKitHook
-if not (type(HK) == "table" and HK.dm == game) then
-	HK = nil
-	if hookmetamethod and newcclosure and getnamecallmethod then
-		local h = { dm = game, DROP = {}, errs = 0 }
-		local ok = guard("hook", function()
-			local old
-			old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-				local on = h.on
-				if on then
-					local f = on[getnamecallmethod()]
-					if f then
-						local ok2, r = pcall(f, self, ...)
-						if not ok2 then
-							h.errs = h.errs + 1
-						elseif r ~= nil then
-							if r == h.DROP then return end
-							return old(self, table.unpack(r, 1, r.n))
-						end
-					end
-				end
-				return old(self, ...)
-			end))
-		end)
-		if ok then
-			HK = h
-			ENV.__BLRKitHook = h
-		end
-	end
-end
-local DROP = HK and HK.DROP
-
--- 6.1) AUTO GOAL ----------------------------------------------------------------------------------
--- A 30 Hz se precalcula la dirección ideal; el hook solo sustituye el Vector3 de tu tiro.
-local AG = { kq = 0, cal = 0, shots = 0, minDot = 0, bias = {}, jit = { u = 0, v = 0 }, kAt = -1, why = "iniciando" }
-local TARGETS = { -- nombre, u (-0.5 izq … 0.5 der), v (0 césped … 1 travesaño), peso
-	{ "esc. izq", -0.40, 0.86, 1.0 }, { "esc. der", 0.40, 0.86, 1.0 },
-	{ "baja izq", -0.36, 0.14, 1.0 }, { "baja der", 0.36, 0.14, 1.0 },
-	{ "centro", 0.0, 0.5, 0.6 },
-}
-local function agStop(s)
-	AG.why = s
-	AG.live = false
-end
-local function flat(v, fb)
-	local f = Vector3.new(v.X, 0, v.Z)
-	if f.Magnitude < 0.01 then return fb end
-	return f.Unit
-end
-local function frameOf(line)
-	local cf, sz = line.CFrame, line.Size
-	local right = flat(cf.RightVector, Vector3.new(0, 0, 1))
-	local look = flat(cf.LookVector, Vector3.new(1, 0, 0))
-	if sz.X >= sz.Z then return { base = cf.Position, w = right, d = look, width = sz.X } end
-	return { base = cf.Position, w = look, d = right, width = sz.Z }
-end
-local function nearestGoal(pos)
-	local best, bd
-	for g in pairs(goals) do
-		if g.Parent then
-			local p = g.Position
-			local dx, dz = p.X - pos.X, p.Z - pos.Z
-			local d = math.sqrt(dx * dx + dz * dz)
-			if not bd or d < bd then best, bd = g, d end
-		end
-	end
-	return best, bd
-end
-local function keeperPos() -- portero rival (Values.Goalie == true)
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= L and p.Team ~= nil and p.Team ~= L.Team and pval(p, "Goalie") == true then
-			local c = p.Character
-			local r = c and c:FindFirstChild("HumanoidRootPart")
-			if r then return r.Position end
-		end
-	end
-	return nil
-end
-local function agTick(now)
-	AG.armed = false
-	if AG.fired then
-		AG.fired = false
-		AG.live = false
-	end
-	if not S.goal then return agStop("apagado") end
-	if not HK then return agStop("sin hook") end
-	if not alive() then return agStop("sin personaje") end
-	if not REM.shoot then return agStop("sin remote Shoot") end
-	if val("HasBall") ~= true then return agStop("sin balón") end
-	if val("Goalie") == true then return agStop("eres portero") end
-	local inBox = val("IsInEnemyBox")
-	if inBox == false then return agStop("fuera del área") end
-	if inBox == nil and not S.goalNoBox then return agStop("sin IsInEnemyBox") end
-	local line, dist = nearestGoal(root.Position)
-	if not line then return agStop("sin porterías") end
-	if dist > S.goalMax then return agStop("muy lejos") end
-	local fr = frameOf(line)
-	local to = Vector3.new(fr.base.X - root.Position.X, 0, fr.base.Z - root.Position.Z)
-	if to.Magnitude < 1 then return agStop("sobre la línea") end
-	if fr.d:Dot(to) < 0 then fr.d = -fr.d end -- profundidad hacia la red, vista desde ti
-	if not AG.live then -- tirada nueva por jugada: sesgo aleatorio para no ser predecible
-		AG.live = true
-		for i = 1, #TARGETS do AG.bias[i] = math.random() * 0.25 end
-		AG.jit = { u = (math.random() - 0.5) * 0.1, v = (math.random() - 0.5) * 0.1 }
-	end
-	if now - AG.kAt > 0.25 then
-		AG.kAt = now
-		AG.keeper = S.goalSmart and keeperPos() or nil
-	end
-	local ku, kv
-	if AG.keeper then
-		local rel = AG.keeper - fr.base
-		ku, kv = rel:Dot(fr.w) / fr.width, math.clamp(rel.Y / S.goalH, 0, 1)
-	end
-	local bi, bs
-	for i, t in ipairs(TARGETS) do
-		local sc = t[4]
-		if ku then
-			local du, dv = t[2] - ku, (t[3] - kv) * 0.6
-			sc = math.sqrt(du * du + dv * dv) * t[4] -- cuanto más lejos del portero, mejor
-		end
-		sc = sc + AG.bias[i]
-		if not bs or sc > bs then bi, bs = i, sc end
-	end
-	local t = TARGETS[bi]
-	local mg = 0.08
-	local u = math.clamp(t[2] + AG.jit.u, -0.5 + mg, 0.5 - mg)
-	local v = math.clamp(t[3] + AG.jit.v, mg, 1 - mg)
-	local pt0 = fr.base + fr.w * (u * fr.width) + Vector3.new(0, v * S.goalH, 0)
-	local pt = pt0 + Vector3.new(0, AG.kq * dist * dist, 0) -- compensa la caída del balón (se aprende)
-	local dir = pt - (ball() or root).Position
-	if dir.Magnitude < 1 then return agStop("objetivo degenerado") end
-	AG.aim, AG.target0, AG.target, AG.goal, AG.dist, AG.name = dir.Unit, pt0, pt, fr, dist, t[1]
-	AG.minDot = math.cos(math.rad(S.goalDev))
-	AG.armed, AG.armedAt, AG.why = true, now, "listo"
-end
-local function agTrack(now) -- tras un tiro redirigido, mide dónde cruzó la línea y ajusta la elevación
-	local sh = AG.shot
-	if not sh then return end
-	local b = ball()
-	if not b or now - sh.t > 3 then
-		AG.shot = nil
-		return
-	end
-	local depth = (b.Position - sh.g.base):Dot(sh.g.d)
-	if sh.prev and sh.prev < 0 and depth >= 0 then
-		local ey = sh.tp.Y - b.Position.Y -- positivo: el balón llegó bajo
-		AG.lastEy, AG.lastEx = ey, (b.Position - sh.tp):Dot(sh.g.w)
-		if math.abs(ey) < 12 and sh.d > 20 then
-			AG.kq = math.clamp(AG.kq + 0.5 * ey / (sh.d * sh.d), 0, 0.004)
-			AG.cal = AG.cal + 1
-		end
-		AG.shot = nil
-		return
-	end
-	sh.prev = depth
-end
-local function agFire(self, ...) -- dentro del hook: solo aritmética
-	if self ~= REM.shoot or not AG.armed then return nil end
-	if os.clock() - AG.armedAt > 0.25 then return nil end
-	local idx
-	for i = 1, select("#", ...) do
-		local v = select(i, ...)
-		if typeof(v) == "Vector3" then
-			local m = math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z)
-			if m > 0.5 and m < 1.5 then
-				idx = i
-				break
-			end
-		end
-	end
-	if not idx then return nil end
-	local d0 = select(idx, ...)
-	local a = AG.aim
-	local m0 = math.sqrt(d0.X * d0.X + d0.Y * d0.Y + d0.Z * d0.Z)
-	if (d0.X * a.X + d0.Y * a.Y + d0.Z * a.Z) / m0 < AG.minDot then return nil end -- pase/despeje: no se toca
-	local args = table.pack(...)
-	args[idx] = a
-	AG.shot = { t = os.clock(), tp = AG.target0, g = AG.goal, d = AG.dist }
-	AG.fired = true
-	AG.shots = AG.shots + 1
-	return args
-end
-
--- 6.2) AUTO STEAL ---------------------------------------------------------------------------------
-local ST = { last = -1e9, scan = -1e9, n = 0, why = "" }
+local TB, TR = { scan = -1e9 }, { at = -1e9, busy = false }
 local TWORDS = { "tackle", "slide", "steal" }
-local function tackleButton() -- botón táctil de barrida: se busca por nombre/texto y se cachea
-	if ST.btn and ST.btn.Parent then return ST.btn end
-	if os.clock() - ST.scan < 5 then return nil end
-	ST.scan = os.clock()
+local function tackleButton() -- botón táctil de barrida: por nombre/texto, cacheado
+	if TB.btn and TB.btn.Parent then return TB.btn end
+	if os.clock() - TB.scan < 5 then return nil end
+	TB.scan = os.clock()
 	local pg = L:FindFirstChild("PlayerGui")
 	for _, d in ipairs(pg and pg:GetDescendants() or {}) do
 		if d:IsA("GuiButton") then
@@ -434,7 +259,7 @@ local function tackleButton() -- botón táctil de barrida: se busca por nombre/
 			if d:IsA("TextButton") then n = n .. " " .. string.lower(d.Text) end
 			for _, w in ipairs(TWORDS) do
 				if string.find(n, w, 1, true) then
-					ST.btn = d
+					TB.btn = d
 					return d
 				end
 			end
@@ -442,12 +267,236 @@ local function tackleButton() -- botón táctil de barrida: se busca por nombre/
 	end
 	return nil
 end
-local function tackle() -- plan A: botón en pantalla · plan B: tecla E
+local function tackleRemote() -- remote de barrida: el tuyo (revengeRemote) o uno llamado tackle/slide/steal
+	local o = S.revengeRemote
+	if typeof(o) == "Instance" then return o end
+	if TR.inst and TR.inst.Parent then return TR.inst end
+	if TR.busy or os.clock() - TR.at < 15 then return nil end
+	TR.busy = true
+	local want = type(o) == "string" and string.lower(o) or nil
+	TR.inst = bfs(RS, function(d)
+		if not d:IsA("RemoteEvent") then return false end
+		local n = string.lower(d.Name)
+		if want then return n == want end
+		return n == "tackle" or n == "slide" or n == "steal"
+	end, 40000)
+	TR.at = os.clock()
+	TR.busy = false
+	return TR.inst
+end
+
+-- 5) PERSONAJE ------------------------------------------------------------------------------------
+local function track(style)
+	local t = tracks[style]
+	if t then return t end
+	if not dribbles then return nil end
+	local id = dribbles[style]
+	if type(id) == "number" then id = "rbxassetid://" .. id end
+	if type(id) ~= "string" then return nil end
+	local a = Instance.new("Animation")
+	a.AnimationId = id
+	t = (hum:FindFirstChildOfClass("Animator") or hum):LoadAnimation(a)
+	t.Looped = false
+	tracks[style] = t
+	return t
+end
+local function bind(c)
+	sweep(ctrash)
+	char, root, hum, vc, tracks = nil, nil, nil, {}, {}
+	last = -1e9
+	if rvClear then rvClear() end
+	local r = c:WaitForChild("HumanoidRootPart", 10)
+	local h = c:WaitForChild("Humanoid", 10)
+	if dead or not (r and h) or L.Character ~= c then return end
+	char, root, hum = c, r, h
+	ckeep(h.Died:Connect(function() if rvClear then rvClear() end end))
+	task.spawn(function() -- precarga la animación del estilo actual cuando el módulo esté listo
+		for _ = 1, 40 do
+			if dead or dribbles then break end
+			task.wait(0.5)
+		end
+		guard("precarga", function()
+			local ps = L:FindFirstChild("PlayerStats")
+			local sv = ps and ps:FindFirstChild("Style")
+			if sv and char == c then track(sv.Value) end
+		end)
+	end)
+end
+
+-- 6) AUTO DRIBBLE ---------------------------------------------------------------------------------
+local function enemy(p)
+	return p ~= L and (not (L.Team and p.Team) or L.Team ~= p.Team)
+end
+local function sliding(p)
+	local c = p.Character
+	if not c then return false end
+	local h = c:FindFirstChildOfClass("Humanoid")
+	if h and h.Health <= 0 then return false end
+	local x = pval(p, "Sliding")
+	if x == true or (type(x) == "number" and x > 0) then return true end
+	local r = c:FindFirstChild("HumanoidRootPart")
+	return h ~= nil and r ~= nil and h.MoveDirection.Magnitude > 0 and h.WalkSpeed == 0
+		and r.AssemblyLinearVelocity.Magnitude > 12
+end
+local function closest(r) -- distancia, tiempo al punto de mayor aproximación y distancia de paso
+	local o = r.Position - root.Position
+	local d = o.Magnitude
+	local v = r.AssemblyLinearVelocity - root.AssemblyLinearVelocity
+	local vv = v:Dot(v)
+	if vv < 1 then return d, math.huge, d end
+	local t = -o:Dot(v) / vv
+	if t < 0 then return d, math.huge, math.huge end
+	return d, t, (o + v * t).Magnitude
+end
+local function playAnim(d)
+	local ps = L:FindFirstChild("PlayerStats")
+	local sv = ps and ps:FindFirstChild("Style")
+	local t = sv and track(sv.Value)
+	if not t then return end
+	if not t.IsPlaying or (t.Length > 0 and t.TimePosition > t.Length * 0.7) then
+		if t.IsPlaying then t:Stop(0) end
+		t.Priority = Enum.AnimationPriority.Action
+		t:Play(0)
+	end
+	t:AdjustSpeed(math.clamp(1 + (10 - d) / 10, 1, 2))
+end
+local function placeBall()
+	local b = ball()
+	if not (b and not b.Anchored) then return end
+	if (b.Position - root.Position).Magnitude > 15 then return end
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { char, b.Parent == workspace and b or b.Parent }
+	local hit = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), rp)
+	b.AssemblyLinearVelocity = root.AssemblyLinearVelocity
+	b.AssemblyAngularVelocity = Vector3.new()
+	b.CFrame = CFrame.new(root.Position.X, hit and hit.Position.Y + b.Size.Y / 2 or root.Position.Y - 2.5, root.Position.Z)
+end
+local function dribble(d)
+	if not (remote and remote.Parent) then
+		discover()
+		return
+	end
+	last = os.clock()
+	guard("dribble", function()
+		if remote:IsA("RemoteFunction") then task.spawn(remote.InvokeServer, remote) else remote:FireServer() end
+	end)
+	ST.fired = ST.fired + 1
+	guard("animacion", playAnim, d)
+	guard("balon", placeBall)
+end
+local function scan(now)
+	if not S.Enabled then return setWhy("apagado") end
+	if not alive() then return setWhy("sin personaje") end
+	if not (remote and remote.Parent) then
+		discover()
+		return setWhy("buscando remote")
+	end
+	if badState() then return setWhy("aturdido") end
+	if not hasBall() then return setWhy("sin balón") end
+	if now - last < S.cooldown then return end
+	local w = S.window + ping()
+	local bestP, bestD, bestS
+	for _, p in ipairs(Players:GetPlayers()) do
+		if enemy(p) and (S.always or sliding(p)) then
+			local c = p.Character
+			local r = c and c:FindFirstChild("HumanoidRootPart")
+			if r then
+				local d, t, m = closest(r)
+				if d < S.range and (not S.approach or (m <= S.hit and (t <= w or d <= S.near))) then
+					local sc = math.min(t, 9) + d * 0.001
+					if not bestS or sc < bestS then bestP, bestD, bestS = p, d, sc end
+				end
+			end
+		end
+	end
+	if bestP then
+		setWhy("dribble → " .. bestP.DisplayName)
+		dribble(bestD)
+	else
+		setWhy("vigilando")
+	end
+end
+
+-- 7) AURA: marca al ladrón con un resaltado y un cartel -------------------------------------------
+local AU = {}
+local function auraOff()
+	for _, k in ipairs({ "hl", "bb" }) do
+		local o = AU[k]
+		AU[k] = nil
+		if o then guard("aura", function() o:Destroy() end) end
+	end
+	AU.lb, AU.target = nil, nil
+end
+local function auraOn(p)
+	local c = p.Character
+	local head = c and (c:FindFirstChild("Head") or c:FindFirstChild("HumanoidRootPart"))
+	if not head then return end
+	auraOff()
+	if not (AU.folder and AU.folder.Parent) then
+		AU.folder = keep(Instance.new("Folder"))
+		AU.folder.Name = "BLRAura"
+		AU.folder.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+	end
+	local hl = Instance.new("Highlight")
+	hl.Adornee = c
+	hl.FillColor = S.auraColor
+	hl.OutlineColor = S.auraColor
+	hl.FillTransparency = 0.5
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Parent = AU.folder
+	local bb = Instance.new("BillboardGui")
+	bb.Adornee = head
+	bb.AlwaysOnTop = true
+	bb.Size = UDim2.fromOffset(150, 36)
+	bb.StudsOffset = Vector3.new(0, 3.2, 0)
+	bb.Parent = AU.folder
+	local lb = Instance.new("TextLabel")
+	lb.BackgroundTransparency = 1
+	lb.Size = UDim2.fromScale(1, 1)
+	lb.Font = Enum.Font.GothamBold
+	lb.TextSize = 24
+	lb.TextColor3 = S.auraColor
+	lb.TextStrokeTransparency = 0
+	lb.Text = S.auraText
+	lb.Parent = bb
+	AU.hl, AU.bb, AU.lb, AU.target = hl, bb, lb, p
+end
+local function auraStep(now)
+	local th = RV.thief
+	if not (S.Aura and th) then
+		if AU.hl then auraOff() end
+		return
+	end
+	if AU.target ~= th or not AU.hl then
+		auraOn(th)
+		return
+	end
+	local ad = AU.hl.Adornee
+	if not (ad and ad.Parent) then return auraOff() end -- el ladrón reapareció o se fue
+	AU.hl.FillTransparency = 0.5 + 0.2 * math.sin(now * 8)
+	if S.auraShake then
+		AU.lb.Position = UDim2.fromOffset(math.random(-3, 3), math.random(-3, 3))
+	else
+		AU.lb.Position = UDim2.fromOffset(0, 0)
+	end
+end
+
+-- 8) REVENGE: perseguir y barrer a quien te roba el balón ------------------------------------------
+local function tackle() -- 1) remote que tú indiques · 2) botón de barrida · 3) tecla E · 4) remote descubierto
+	ST.tackles = ST.tackles + 1
+	if typeof(S.revengeRemote) == "Instance" or type(S.revengeRemote) == "string" then
+		local x = tackleRemote()
+		if x then
+			guard("barrida-remote", function() x:FireServer() end)
+			return
+		end
+	end
 	local b = tackleButton()
 	if b and getconnections then
 		local n = 0
 		for _, sig in ipairs({ b.MouseButton1Down, b.MouseButton1Click, b.MouseButton1Up, b.Activated, b.TouchTap }) do
-			guard("tackle-con", function()
+			guard("barrida-boton", function()
 				for _, c in ipairs(getconnections(sig)) do
 					c:Fire()
 					n = n + 1
@@ -456,218 +505,90 @@ local function tackle() -- plan A: botón en pantalla · plan B: tecla E
 		end
 		if n > 0 then return end
 	end
-	guard("tackle-tecla", function()
+	local ok = guard("barrida-tecla", function()
 		local vim = game:GetService("VirtualInputManager")
 		vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
 		task.delay(0.06, function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
 	end)
+	if ok then return end
+	local x = tackleRemote()
+	if x then guard("barrida-remote", function() x:FireServer() end) end
 end
-local function stStep(now)
-	if not S.steal then return why(ST, "apagado") end
-	if not alive() then return why(ST, "sin personaje") end
-	if now - ST.last < S.stealCd then return end
-	if val("Sliding") == true then return why(ST, "barriendo") end
-	local mine, b = val("HasBall"), ball()
-	if mine == true then return why(ST, "tienes el balón") end
-	if mine == nil and (not b or (b.Position - root.Position).Magnitude < 4) then return why(ST, "sin datos") end
-	local lk = root.CFrame.LookVector
-	local look = Vector3.new(lk.X, 0, lk.Z)
-	if look.Magnitude < 0.05 then return end
-	look = look.Unit
-	local lead = S.stealLead + ping()
-	local mypos = root.Position + root.AssemblyLinearVelocity * lead
-	local best, bestS
+local function carrierEnemy() -- rival con el balón; exige equipos conocidos para no perseguir a compañeros
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= L and not (p.Team ~= nil and p.Team == L.Team) then
-			local c = p.Character
-			local r = c and c:FindFirstChild("HumanoidRootPart")
-			local h = c and c:FindFirstChildOfClass("Humanoid")
-			if r and h and h.Health > 0 and pval(p, "Goalie") ~= true then
-				local carry = pval(p, "HasBall")
-				if carry == nil then carry = b ~= nil and (r.Position - b.Position).Magnitude <= 6 end
-				if carry then
-					local pos = r.Position + r.AssemblyLinearVelocity * lead
-					local to = Vector3.new(pos.X - mypos.X, 0, pos.Z - mypos.Z)
-					local d = to.Magnitude
-					if math.abs(pos.Y - mypos.Y) <= 7 and d > 2 and d <= S.stealRange then
-						local dot = look:Dot(to.Unit)
-						if dot >= S.stealCone then
-							local sc = d * (2 - dot) -- el más cercano y más centrado
-							if not bestS or sc < bestS then best, bestS = p, sc end
-						end
-					end
-				end
-			end
-		end
-	end
-	if best then
-		ST.last = now
-		ST.n = ST.n + 1
-		ST.why = "→ " .. best.DisplayName
-		task.delay(0.03 + math.random() * 0.05, tackle)
-	else
-		ST.why = "buscando"
-	end
-end
-
--- 6.3) STAMINA ------------------------------------------------------------------------------------
--- El cliente es quien reporta el gasto (DecreaseStamina): se descartan esas llamadas en vez de mandar
--- valores imposibles, y el valor local se mantiene en el máximo visto.
-local SM = { drops = 0, pinned = 0, max = 0 }
-local function smBind()
-	local stats = L:FindFirstChild("PlayerStats")
-	local st = stats and stats:FindFirstChild("Stamina")
-	if not st or SM.obj == st then return end
-	SM.obj = st
-	SM.max = math.max(SM.max, st.Value)
-	keep(st:GetPropertyChangedSignal("Value"):Connect(function()
-		if st.Value > SM.max then SM.max = st.Value end
-		if S.stamina and st.Value < SM.max - 5 then
-			st.Value = SM.max
-			SM.pinned = SM.pinned + 1
-		end
-	end))
-end
-
--- 6.4) ANTI-STUN ----------------------------------------------------------------------------------
-local AS = { fixes = 0, blocked = 0 }
-local BADST = { [Enum.HumanoidStateType.Ragdoll] = true, [Enum.HumanoidStateType.FallingDown] = true }
-local WORDS = { "ragdoll", "stun", "knockdown", "knocked", "downed" }
-local function isWord(n)
-	n = string.lower(n)
-	for _, w in ipairs(WORDS) do
-		if string.find(n, w, 1, true) then return true end
-	end
-	return false
-end
-local function asStep()
-	if not (S.stun and alive()) then return end
-	local fixed = false
-	for n, v in pairs(char:GetAttributes()) do
-		if type(v) == "boolean" and v and isWord(n) then
-			char:SetAttribute(n, false)
-			fixed = true
-		end
-	end
-	for _, d in ipairs(char:GetDescendants()) do
-		if d:IsA("BallSocketConstraint") then
-			d:Destroy()
-			fixed = true
-		elseif d:IsA("Motor6D") and not d.Enabled then
-			d.Enabled = true
-			fixed = true
-		elseif d:IsA("BoolValue") and d.Value and isWord(d.Name) then
-			d.Value = false
-			fixed = true
-		end
-	end
-	if hum.PlatformStand then
-		hum.PlatformStand = false
-		fixed = true
-	end
-	if not hum.AutoRotate then
-		hum.AutoRotate = true
-		fixed = true
-	end
-	if BADST[hum:GetState()] then
-		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-		fixed = true
-	end
-	if fixed then AS.fixes = AS.fixes + 1 end
-end
-
--- 6.5) ESP ----------------------------------------------------------------------------------------
-local ESP = { hl = {} }
-local function espMark(adornee, color)
-	local h = ESP.hl[adornee]
-	if not (h and h.Parent) then
-		h = Instance.new("Highlight")
-		h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		h.FillTransparency = 0.6
-		h.OutlineColor = Color3.new(1, 1, 1)
-		h.Adornee = adornee
-		h.Parent = ESP.folder
-		ESP.hl[adornee] = h
-	end
-	h.FillColor = color
-end
-local function espStep()
-	if not S.esp then
-		for a, h in pairs(ESP.hl) do
-			h:Destroy()
-			ESP.hl[a] = nil
-		end
-		return
-	end
-	if not (ESP.folder and ESP.folder.Parent) then
-		ESP.folder = keep(Instance.new("Folder"))
-		ESP.folder.Name = "BLRKitESP"
-		ESP.folder.Parent = (gethui and gethui()) or game:GetService("CoreGui")
-	end
-	local seen = {}
-	for _, p in ipairs(Players:GetPlayers()) do
-		local c = p ~= L and p.Character
-		if c then
-			local friend = p.Team ~= nil and p.Team == L.Team
-			espMark(c, friend and Color3.fromRGB(60, 255, 120) or Color3.fromRGB(255, 60, 60))
-			seen[c] = true
-		end
-	end
-	local b = ball()
-	if b then
-		espMark(b, Color3.fromRGB(255, 220, 40))
-		seen[b] = true
-	end
-	for a, h in pairs(ESP.hl) do
-		if not seen[a] or not a.Parent then
-			h:Destroy()
-			ESP.hl[a] = nil
-		end
-	end
-end
-
--- 7) REGISTRO DE MÓDULOS Y HANDLERS DEL HOOK -------------------------------------------------------
-local MODS = {
-	{ key = "goal", name = "Auto Goal", st = function()
-		return AG.armed and string.format("%s %d st", AG.name, math.floor(AG.dist + 0.5)) or AG.why
-	end },
-	{ key = "steal", name = "Auto Steal", st = function()
-		return ST.why ~= "" and ST.why or ("barridas " .. ST.n)
-	end },
-	{ key = "stamina", name = "Stamina infinita", st = function()
-		return REM.stamina and ("drops " .. SM.drops) or "sin remote"
-	end },
-	{ key = "stun", name = "Anti-Stun", st = function() return "arreglos " .. AS.fixes end },
-	{ key = "esp", name = "ESP", st = function() return S.esp and "activo" or "apagado" end },
-}
-local function onFire(self, ...)
-	if S.stamina and self == REM.stamina then
-		SM.drops = SM.drops + 1
-		return DROP
-	end
-	return agFire(self, ...)
-end
-local function onState(self, s)
-	if S.stun and self == hum and BADST[s] and not (checkcaller and checkcaller()) then
-		AS.blocked = AS.blocked + 1
-		return DROP
+		if p ~= L and L.Team and p.Team and L.Team ~= p.Team and pval(p, "HasBall") == true then return p end
 	end
 	return nil
 end
-local handlers
-if HK then
-	handlers = { FireServer = onFire, InvokeServer = onFire, ChangeState = onState }
-	HK.on = handlers
+rvClear = function()
+	RV.thief = nil
+	auraOff()
+end
+local function rvStep(now)
+	if not (S.Revenge and alive()) then
+		RV.had, RV.lostAt = false, nil
+		if RV.thief then rvClear() end
+		return
+	end
+	if hasBall() then
+		if RV.thief then -- recuperaste el balón mientras perseguías
+			S.kidneys = S.kidneys + 1
+			ST.revenge = ST.revenge + 1
+			saveCfg()
+			notify("💀 " .. RV.thief.DisplayName .. " perdió un riñón (" .. S.kidneys .. ")")
+			rvClear()
+		end
+		RV.had, RV.lostAt = true, nil
+		return
+	end
+	if RV.had then -- pérdida real solo si dura más de 150 ms (HasBall parpadea)
+		RV.lostAt = RV.lostAt or now
+		if now - RV.lostAt < 0.15 then return end
+		RV.had, RV.lostAt, RV.watch = false, nil, now + 0.6
+	end
+	if now - RV.lastScan >= 0.1 and (RV.thief or now < RV.watch) then
+		RV.lastScan = now
+		local p = carrierEnemy()
+		if p then
+			if p ~= RV.thief then
+				RV.thief = p
+				RV.deadline = now + S.revengeTime
+			end
+			RV.seen = now
+		end
+	end
+	local th = RV.thief
+	if not th then return end
+	local c = th.Character
+	local r = c and c:FindFirstChild("HumanoidRootPart")
+	if not r or now > RV.deadline or now - RV.seen > 1 then return rvClear() end
+	local d = (r.Position - root.Position).Magnitude
+	if d > 80 then return rvClear() end
+	if badState() or val("Sliding") == true then return end
+	if d <= S.revengeRange and now - RV.lastTk > 0.6 then
+		RV.lastTk = now
+		task.spawn(tackle)
+	end
+end
+local function chaseStep() -- RenderStep tras el input: el control del juego ya no pisa el movimiento
+	local th = RV.thief
+	if not (th and S.Revenge and alive()) or badState() or val("Sliding") == true then return end
+	local c = th.Character
+	local r = c and c:FindFirstChild("HumanoidRootPart")
+	if not r then return end
+	local off, v = r.Position - root.Position, r.AssemblyLinearVelocity
+	local dir = Vector3.new(off.X + v.X * 0.25, 0, off.Z + v.Z * 0.25)
+	if dir.Magnitude > 0.5 then hum:Move(dir.Unit, false) end
 end
 
+-- 9) PLANIFICADOR ---------------------------------------------------------------------------------
 local jobs = { -- { periodo, etiqueta, función }
-	{ 0.033, "goal", agTick }, { 0.033, "steal", stStep }, { 0.2, "stun", asStep },
-	{ 0.5, "esp", espStep }, { 1, "stamina", smBind }, { 0.25, "ui", function() refresh() end },
+	{ 0.033, "dribble", scan }, { 0.033, "revenge", rvStep }, { 0.033, "aura", auraStep },
+	{ 0.25, "ui", function() refresh() end },
 }
 for _, j in ipairs(jobs) do j.t = 0 end
 local function onBeat()
 	local now = os.clock()
-	guard("seguimiento", agTrack, now)
 	for _, j in ipairs(jobs) do
 		if now - j.t >= j[1] then
 			j.t = now
@@ -676,44 +597,52 @@ local function onBeat()
 	end
 end
 
--- 8) INFORME --------------------------------------------------------------------------------------
+-- 10) INFORME -------------------------------------------------------------------------------------
 local function report()
-	local function f3(x) return x and string.format("%.4f", x) or "?" end
-	local ng = 0
-	for g in pairs(goals) do
-		if g.Parent then ng = ng + 1 end
-	end
-	local who = "?"
-	if identifyexecutor then
-		local ok, n = pcall(identifyexecutor)
-		if ok then who = tostring(n) end
-	end
 	local lines = {
-		"[BLRKit] informe · executor " .. who,
-		"hook: " .. ((HK and HK.on) and "activo" or "NO DISPONIBLE") .. " · errores en handlers: " .. tostring(HK and HK.errs or 0),
-		"Shoot: " .. (REM.shoot and REM.shoot:GetFullName() or "NO ENCONTRADO"),
-		"Stamina: " .. (REM.stamina and REM.stamina:GetFullName() or "NO ENCONTRADO"),
-		"porterías: " .. ng .. " · HasBall: " .. tostring(val("HasBall")) .. " · IsInEnemyBox: " .. tostring(val("IsInEnemyBox")),
-		"Auto Goal: tiros " .. AG.shots .. " · calibraciones " .. AG.cal .. " · kq " .. f3(AG.kq)
-			.. " · último error Y/X " .. f3(AG.lastEy) .. "/" .. f3(AG.lastEx) .. " · estado: " .. AG.why,
-		"Auto Steal: barridas " .. ST.n .. " · " .. ST.why,
-		"Stamina: llamadas descartadas " .. SM.drops .. " · valor fijado " .. SM.pinned .. " · máx visto " .. tostring(SM.max),
-		"Anti-Stun: arreglos " .. AS.fixes .. " · estados bloqueados " .. AS.blocked,
+		"[AutoDribble] informe",
+		"remote Dribble: " .. (remote and remote:GetFullName() or "NO ENCONTRADO"),
+		"animaciones: " .. (dribbles and "sí" or "NO") .. " · estilos con pista: " .. (function()
+			local n = 0
+			for _ in pairs(tracks) do n = n + 1 end
+			return n
+		end)(),
+		"dribbles " .. ST.fired .. " · venganzas " .. ST.revenge .. " · barridas " .. ST.tackles .. " · riñones " .. S.kidneys,
+		"equipo: " .. tostring(L.Team and L.Team.Name) .. " · HasBall: " .. tostring(val("HasBall"))
+			.. " · Sliding propio: " .. tostring(val("Sliding")),
+		"botón de barrida: " .. (TB.btn and TB.btn:GetFullName() or "no encontrado")
+			.. " · remote de barrida: " .. (TR.inst and TR.inst:GetFullName() or "sin usar"),
+		"estado: " .. ST.why,
 	}
+	for tag, n in pairs(errs) do lines[#lines + 1] = "errores " .. tag .. ": " .. n end
 	local text = table.concat(lines, "\n")
 	print(text)
 	if setclipboard then guard("portapapeles", setclipboard, text) end
 	return text
 end
 
--- 9) INTERFAZ -------------------------------------------------------------------------------------
+-- 11) INTERFAZ Y TECLAS ---------------------------------------------------------------------------
+local ROWS = {
+	{ key = "Enabled", name = "Auto Dribble", st = function() return ST.why end },
+	{ key = "Revenge", name = "Revenge", st = function()
+		if not S.Revenge then return "apagado" end
+		if not L.Team then return "sin equipos" end
+		return RV.thief and ("→ " .. RV.thief.DisplayName) or "vigilando"
+	end },
+	{ key = "Aura", name = "Aura", st = function() return S.auraShake and "shake" or "fija" end },
+}
+local function toggle(row)
+	S[row.key] = not S[row.key]
+	saveCfg()
+	notify(row.name .. (S[row.key] and " ON" or " OFF"))
+	refresh()
+end
 local function buildGui()
 	local COL = {
 		bg = Color3.fromRGB(14, 16, 26), card = Color3.fromRGB(30, 33, 48), txt = Color3.fromRGB(235, 238, 248),
 		mut = Color3.fromRGB(140, 146, 170), acc = Color3.fromRGB(60, 120, 255), off = Color3.fromRGB(58, 62, 84),
 	}
-	local W, HEAD = 268, 30
-	local BODY = 4 + #MODS * 34 + 76
+	local W, HEAD, BODY = 252, 30, 192
 	local function mk(cls, props, parent)
 		local o = Instance.new(cls)
 		for k, v in pairs(props) do o[k] = v end
@@ -724,13 +653,14 @@ local function buildGui()
 		mk("UICorner", { CornerRadius = UDim.new(0, r) }, o)
 		return o
 	end
-	local gui = keep(mk("ScreenGui", { Name = "BLRKit", ResetOnSpawn = false, DisplayOrder = 41 }))
+	local gui = keep(mk("ScreenGui", { Name = "BLRAutoDribble", ResetOnSpawn = false, DisplayOrder = 40 }))
+	guiObj = gui
 	local panel = round(mk("Frame", {
-		Size = UDim2.fromOffset(W, S.collapsed and HEAD or HEAD + BODY), Position = UDim2.new(0, 12, 0.5, -130),
+		Size = UDim2.fromOffset(W, S.collapsed and HEAD or HEAD + BODY), Position = UDim2.new(0, 12, 0.5, -90),
 		BackgroundColor3 = COL.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true }, gui), 12)
 	mk("UIStroke", { Color = COL.acc, Thickness = 1.5, Transparency = 0.4 }, panel)
 	local head = mk("Frame", { Size = UDim2.new(1, 0, 0, HEAD), BackgroundTransparency = 1, Active = true }, panel)
-	mk("TextLabel", { Text = "BLR Toolkit", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = COL.txt,
+	mk("TextLabel", { Text = "Auto Dribble", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = COL.txt,
 		TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
 		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -80, 1, 0) }, head)
 	local body = mk("Frame", { Position = UDim2.fromOffset(0, HEAD), Size = UDim2.new(1, 0, 0, BODY),
@@ -776,77 +706,86 @@ local function buildGui()
 		end
 	end))
 
-	for i, m in ipairs(MODS) do
+	for i, row in ipairs(ROWS) do
 		local r = round(mk("Frame", { Size = UDim2.new(1, -12, 0, 28), Position = UDim2.fromOffset(6, 4 + (i - 1) * 34),
 			BackgroundColor3 = COL.card, BorderSizePixel = 0 }, body), 8)
-		mk("TextLabel", { Text = m.name, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = COL.txt,
+		mk("TextLabel", { Text = row.name, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = COL.txt,
 			TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(104, 28) }, r)
-		m.lbl = mk("TextLabel", { Text = "", Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = COL.mut,
+			Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(86, 28) }, r)
+		row.lbl = mk("TextLabel", { Text = "", Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = COL.mut,
 			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(116, 0), Size = UDim2.new(1, -170, 1, 0) }, r)
+			Position = UDim2.fromOffset(98, 0), Size = UDim2.new(1, -150, 1, 0) }, r)
 		local sw = round(mk("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(38, 18),
 			Position = UDim2.new(1, -46, 0.5, -9), BackgroundColor3 = COL.off }, r), 9)
 		local knob = round(mk("Frame", { Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1),
 			BorderSizePixel = 0 }, sw), 7)
-		m.paint = function()
-			sw.BackgroundColor3 = S[m.key] and COL.acc or COL.off
-			knob.Position = UDim2.fromOffset(S[m.key] and 22 or 2, 2)
+		row.paint = function()
+			sw.BackgroundColor3 = S[row.key] and COL.acc or COL.off
+			knob.Position = UDim2.fromOffset(S[row.key] and 22 or 2, 2)
 		end
-		keep(sw.Activated:Connect(function()
-			S[m.key] = not S[m.key]
-			saveCfg()
-			refresh()
-		end))
+		keep(sw.Activated:Connect(function() toggle(row) end))
 	end
 
-	local fy = 4 + #MODS * 34
-	local rb = round(mk("TextButton", { Text = "Informe (copia al portapapeles)", Font = Enum.Font.GothamMedium, TextSize = 12,
-		TextColor3 = COL.txt, BackgroundColor3 = COL.card, Size = UDim2.new(1, -12, 0, 28),
+	local fy = 4 + #ROWS * 34
+	local rb = round(mk("TextButton", { Text = "Informe (copia al portapapeles)", Font = Enum.Font.GothamMedium,
+		TextSize = 12, TextColor3 = COL.txt, BackgroundColor3 = COL.card, Size = UDim2.new(1, -12, 0, 28),
 		Position = UDim2.fromOffset(6, fy) }, body), 8)
 	keep(rb.Activated:Connect(report))
-	local info = mk("TextLabel", { Text = "", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = COL.mut, TextWrapped = true,
-		TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, fy + 34), Size = UDim2.new(1, -24, 0, 36) }, body)
+	local kid = mk("TextLabel", { Text = "", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = COL.txt,
+		TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(12, fy + 34), Size = UDim2.new(1, -24, 0, 18) }, body)
+	local info = mk("TextLabel", { Text = "", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = COL.mut,
+		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+		BackgroundTransparency = 1, Position = UDim2.fromOffset(12, fy + 54), Size = UDim2.new(1, -24, 0, 30) }, body)
 
 	refresh = function()
-		for _, m in ipairs(MODS) do
-			if m.paint then m.paint() end
-			local t = m.st()
-			if m.lbl and m.lbl.Text ~= t then m.lbl.Text = t end
+		for _, row in ipairs(ROWS) do
+			if row.paint then row.paint() end
+			local t = row.st()
+			if row.lbl and row.lbl.Text ~= t then row.lbl.Text = t end
 		end
-		local ng = 0
-		for g in pairs(goals) do
-			if g.Parent then ng = ng + 1 end
-		end
-		local t = string.format("Shoot %s · Stamina %s · Porterías %d · Hook %s",
-			REM.shoot and "✓" or "✗", REM.stamina and "✓" or "✗", ng, HK and "✓" or "✗")
+		kid.Text = "Riñones: " .. S.kidneys
+		local t = string.format("Remote %s · Animaciones %s · Dribbles %d",
+			(remote and remote.Parent) and "✓" or "✗", dribbles and "✓" or "✗", ST.fired)
 		if info.Text ~= t then info.Text = t end
 	end
 
-	keep(UIS.InputBegan:Connect(function(i, gp)
-		if not gp and i.KeyCode == S.panelKey then gui.Enabled = not gui.Enabled end
-	end))
 	local okp = guard("gui-parent", function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
 	if not okp or not gui.Parent then gui.Parent = L:WaitForChild("PlayerGui", 10) end
 end
 guard("gui", buildGui)
 
--- 10) DESCARGA Y ARRANQUE -------------------------------------------------------------------------
+keep(UIS.InputBegan:Connect(function(i, gp)
+	if gp then return end
+	local k = i.KeyCode
+	if k == S.key then toggle(ROWS[1])
+	elseif k == S.rkey then toggle(ROWS[2])
+	elseif k == S.auraKey then toggle(ROWS[3])
+	elseif k == S.panelKey and guiObj then guiObj.Enabled = not guiObj.Enabled end
+end))
+
+-- 12) DESCARGA Y ARRANQUE -------------------------------------------------------------------------
 unload = function()
 	if dead then return end
 	dead = true
-	if HK and HK.on == handlers then HK.on = nil end -- el hook queda inerte (paso directo) sin pisar hooks de otros scripts
+	RV.thief = nil
+	auraOff()
 	sweep(ctrash)
+	for _, t in pairs(tracks) do guard("limpieza", function() t:Stop() end) end
 	sweep(trash)
-	print("[BLRKit] descargado")
+	print("[AutoDribble] descargado")
 end
-S.unload, S.report = unload, report
+S.unload, S.stop, S.report = unload, unload, report
 
 keep(RunService.Heartbeat:Connect(function() guard("latido", onBeat) end))
+guard("render-previo", function() RunService:UnbindFromRenderStep("BLRChase") end)
+guard("render", function()
+	RunService:BindToRenderStep("BLRChase", Enum.RenderPriority.Input.Value + 1, function() guard("persecucion", chaseStep) end)
+end)
+keep(function() RunService:UnbindFromRenderStep("BLRChase") end)
+keep(Players.PlayerRemoving:Connect(function(p) if p == RV.thief then rvClear() end end))
 keep(L.CharacterAdded:Connect(function(c) task.spawn(bind, c) end))
 if L.Character then task.spawn(bind, L.Character) end
-scanGoals()
 discover()
 refresh()
-print("[BLRKit] listo · F8 panel · BLRKit.report()")
+print("[AutoDribble] listo · F7 dribble · F8 revenge · F9 aura · F10 panel · AutoDribbleSettings.report()")
