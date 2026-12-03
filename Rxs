@@ -1,1172 +1,958 @@
+--!nonstrict
 --[[
-	ROXY MIGURDIA SEGUIDORA v2 — para Delta (executor)
+    ROXY COMPANION v2  ·  compañera chibi estilo anime
+    Solo la ves tú (todo es del lado del cliente). Funciona en executor (getgenv)
+    o como LocalScript.
 
-	USO: entra al juego, pega TODO este código en Delta y dale Execute.
-
-	NOVEDADES v2
-	• Diseño más lindo: cabeza redondeada, ojos grandes que parpadean, pelo con volumen,
-	  sombrero de bruja curvo, capita, lazo, botas y báculo con orbe brillante.
-	• Animaciones propias (no dependen de IDs de Roblox): respiración, caminar, correr,
-	  salto, te mira, y emotes: saludar, bailar, magia, mirar y saltito.
-	• Pelo, capa y sombrero se mueven con el viento cuando corre.
-	• Panel con botones en pantalla (botón "Roxy" para abrir/cerrar).
-
-	Es solo visual y local: la ves tú (los demás no) y no modifica nada del juego.
-	Para quitarla: botón "Quitar" del panel, o ejecuta el script otra vez (la reemplaza).
+    Config opcional ANTES de ejecutar (todo es opcional):
+        getgenv().RoxyConfig = {
+            Scale     = 0.85,
+            Offset    = Vector3.new(3.4, 0, 3.0),
+            Outline   = true,
+            Hop       = true,
+            Sparkles  = true,
+            CastEvery = {7, 12},
+            Skin = Color3.fromRGB(252, 229, 215), Hair = Color3.fromRGB(92, 170, 228),
+            Eye  = Color3.fromRGB(70, 150, 235),  Cloak = Color3.fromRGB(112, 74, 48),
+            Trim = Color3.fromRGB(84, 152, 228),  Hat  = Color3.fromRGB(38, 34, 48),
+            Water = Color3.fromRGB(96, 186, 255),
+        }
+    Para quitarla:  getgenv().RoxyCompanion.Destroy()
 ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local jugador = Players.LocalPlayer
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
 
--- ⚙️ CONFIGURACIÓN
-local CONFIG = {
-	NOMBRE = "Roxy Migurdia",
-	BACULO = true,              -- báculo con orbe en la mano
-	PANEL = true,               -- botones de emotes en pantalla
-	EMOTES_AUTO = true,         -- hace cositas sola cuando te quedas quieto (saludar, mirar, saltito, magia)
-	CIRCULO_MAGICO = true,      -- círculo mágico bajo sus pies
-	OFFSET = Vector3.new(3, 0, 4), -- dónde se coloca respecto a ti (derecha, atrás)
-	DISTANCIA_PARAR = 6,        -- más cerca que esto, se queda quieta
-	DISTANCIA_CORRER = 18,      -- más lejos que esto, corre
-	DISTANCIA_TELEPORT = 70,    -- más lejos que esto, se teletransporta a ti
-	VEL_CAMINAR = 16,
-}
+local LocalPlayer = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
 
-local COLORES = {
-	PIEL = Color3.fromRGB(255, 226, 205),
-	PELO = Color3.fromRGB(82, 112, 238),
-	PELO_OSC = Color3.fromRGB(58, 84, 205),
-	PELO_CLARO = Color3.fromRGB(125, 160, 255),
-	TUNICA = Color3.fromRGB(212, 162, 62),
-	TUNICA_CLARA = Color3.fromRGB(228, 184, 88),
-	CAPA = Color3.fromRGB(168, 118, 48),
-	SOMBRERO = Color3.fromRGB(66, 48, 36),
-	BANDA = Color3.fromRGB(196, 158, 98),
-	ORO = Color3.fromRGB(240, 205, 85),
-	BLANCO = Color3.fromRGB(246, 246, 246),
-	NEGRO = Color3.fromRGB(28, 26, 26),
-	PIERNAS = Color3.fromRGB(50, 40, 40),
-	BOTAS = Color3.fromRGB(88, 62, 46),
-	CINTURON = Color3.fromRGB(70, 50, 38),
-	LAZO = Color3.fromRGB(70, 105, 225),
-	MADERA = Color3.fromRGB(124, 88, 52),
-	ORBE = Color3.fromRGB(150, 195, 255),
-	MAGIA = Color3.fromRGB(130, 200, 255),
-	OJO_BORDE = Color3.fromRGB(34, 44, 128),
-	OJO_ARRIBA = Color3.fromRGB(58, 84, 215),
-	OJO_ABAJO = Color3.fromRGB(150, 215, 255),
-	OJO_PUPILA = Color3.fromRGB(22, 28, 92),
-	CEJA = Color3.fromRGB(60, 84, 190),
-	MEJILLA = Color3.fromRGB(255, 140, 150),
-	BOCA = Color3.fromRGB(176, 84, 88),
-}
-
-local OJO_W, OJO_H = 0.25, 0.52
-local BOCAS = {
-	sonrisa = { 0.09, 0.035 },
-	feliz = { 0.16, 0.065 },
-	abierta = { 0.09, 0.09 },
-	o = { 0.055, 0.08 },
-}
-local EMOTES = { saludar = 3.4, bailar = 8, magia = 4.2, mirar = 3.2, saltito = 0.9 }
-
-local ROT = CFrame.Angles(0, 0, math.rad(90)) -- pone los cilindros "de pie"
-
-----------------------------------------------------------------------
--- Utilidades
-----------------------------------------------------------------------
-
-local function RX(a)
-	return CFrame.Angles(a, 0, 0)
+if env.RoxyCompanion then
+    pcall(env.RoxyCompanion.Destroy)
 end
 
-local function RZ(a)
-	return CFrame.Angles(0, 0, a)
-end
-
-local function lerp(a, b, t)
-	return a + (b - a) * t
-end
-
-local function clamp(x, a, b)
-	return math.max(a, math.min(b, x))
-end
-
-local function suave(actual, objetivo, vel, dt)
-	return actual + (objetivo - actual) * (1 - math.exp(-vel * dt))
-end
-
-local function atan2(y, x)
-	if math.atan2 then
-		return math.atan2(y, x)
-	end
-	return math.atan(y, x)
-end
-
--- Identificador de esta ejecución (si ejecutas de nuevo, la anterior se apaga sola)
-local corrida = tostring(os.clock()) .. "-" .. tostring(math.random(1, 1000000))
-workspace:SetAttribute("RoxyCorrida", corrida)
-
-local function activa()
-	return workspace:GetAttribute("RoxyCorrida") == corrida
-end
-
--- Estado compartido entre animación, seguimiento y panel
-local ESTADO = { emote = nil, pedido = nil }
-
-----------------------------------------------------------------------
--- Constructores de partes
-----------------------------------------------------------------------
-
--- Parte del rig (cuerpo)
-local function nuevaParte(padre, nombre, tam, color)
-	local p = Instance.new("Part")
-	p.Name = nombre
-	p.Size = tam
-	p.Color = color
-	p.Material = Enum.Material.SmoothPlastic
-	p.TopSurface = Enum.SurfaceType.Smooth
-	p.BottomSurface = Enum.SurfaceType.Smooth
-	p.Parent = padre
-	return p
-end
-
--- Articulación del rig R6
-local function unir(nombre, p0, p1, c0, c1)
-	local m = Instance.new("Motor6D")
-	m.Name = nombre
-	m.Part0 = p0
-	m.Part1 = p1
-	m.C0 = c0
-	m.C1 = c1
-	m.Parent = p0
-	return m
-end
-
--- Parte decorativa (sin colisión) lista para pegar
-local function crearParte(tam, color, forma, material, esfera)
-	local p = Instance.new("Part")
-	p.Size = tam
-	p.Color = color
-	p.Material = material or Enum.Material.SmoothPlastic
-	if forma then
-		p.Shape = forma
-	end
-	p.CanCollide = false
-	p.CanTouch = false
-	p.CanQuery = false
-	p.Massless = true
-	p.TopSurface = Enum.SurfaceType.Smooth
-	p.BottomSurface = Enum.SurfaceType.Smooth
-	if esfera then
-		local m = Instance.new("SpecialMesh")
-		m.MeshType = Enum.MeshType.Sphere
-		m.Parent = p
-	end
-	return p
-end
-
--- Pega p a padre con un Weld (c0 = posición relativa, c1 = punto de pivote propio)
-local function soldar(padre, p, c0, c1)
-	local w = Instance.new("Weld")
-	w.Part0 = padre
-	w.Part1 = p
-	w.C0 = c0
-	if c1 then
-		w.C1 = c1
-	end
-	w.Parent = p
-	p.Parent = padre.Parent
-	return w
-end
-
-local function parte(padre, tam, cf, color, forma, material)
-	local p = crearParte(tam, color, forma, material, false)
-	soldar(padre, p, cf)
-	return p
-end
-
--- Elipsoide (bola estirada): ideal para pelo, manos, lazo...
-local function elipse(padre, tam, cf, color)
-	local p = crearParte(tam, color, nil, nil, true)
-	soldar(padre, p, cf)
-	return p
-end
-
--- Pieza que cuelga de una bisagra en su extremo de arriba (se puede balancear)
-local function colgante(padre, tam, cfBisagra, color, esElipse)
-	local p = crearParte(tam, color, nil, nil, esElipse)
-	local w = soldar(padre, p, cfBisagra, CFrame.new(0, tam.Y / 2, 0))
-	return p, w
-end
-
--- Rectángulo para dibujar la cara
-local function marco(padre, tam, pos, color, redondo)
-	local f = Instance.new("Frame")
-	f.AnchorPoint = Vector2.new(0.5, 0.5)
-	f.Size = UDim2.fromScale(tam.X, tam.Y)
-	f.Position = UDim2.fromScale(pos.X, pos.Y)
-	f.BackgroundColor3 = color
-	f.BorderSizePixel = 0
-	if redondo then
-		local c = Instance.new("UICorner")
-		c.CornerRadius = UDim.new(0.5, 0)
-		c.Parent = f
-	end
-	f.Parent = padre
-	return f
-end
-
-----------------------------------------------------------------------
--- Diseño: cabeza, cara, pelo, sombrero, cuerpo, báculo, círculo mágico
-----------------------------------------------------------------------
-
--- Cabeza redondeada (tres cajas cruzadas = esquinas achaflanadas)
-local function construirCabeza(cabeza)
-	local c = COLORES.PIEL
-	parte(cabeza, Vector3.new(1.7, 1.2, 1.2), CFrame.new(), c)
-	parte(cabeza, Vector3.new(1.4, 1.5, 1.2), CFrame.new(), c)
-	parte(cabeza, Vector3.new(1.4, 1.2, 1.5), CFrame.new(), c)
-end
-
-local function construirCara(cabeza)
-	local placa = crearParte(Vector3.new(1.4, 1.2, 0.05), COLORES.PIEL)
-	placa.Transparency = 1
-	soldar(cabeza, placa, CFrame.new(0, 0, -0.755))
-
-	local gui = Instance.new("SurfaceGui")
-	gui.Face = Enum.NormalId.Front
-	gui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
-	gui.CanvasSize = Vector2.new(280, 240)
-	gui.LightInfluence = 0
-	gui.Parent = placa
-
-	local cara = { ojos = {}, ultOjos = -1, ultBoca = "" }
-
-	for i, x in ipairs({ 0.27, 0.73 }) do
-		local lado = (i == 1) and -1 or 1
-
-		-- ojo: borde oscuro + iris con degradado + pupila + brillos + pestañas
-		local ojo = marco(gui, Vector2.new(OJO_W, OJO_H), Vector2.new(x, 0.56), COLORES.OJO_BORDE, true)
-		local iris = marco(ojo, Vector2.new(0.86, 0.92), Vector2.new(0.5, 0.54), COLORES.BLANCO, true)
-		local g = Instance.new("UIGradient")
-		g.Rotation = 90
-		g.Color = ColorSequence.new(COLORES.OJO_ARRIBA, COLORES.OJO_ABAJO)
-		g.Parent = iris
-		marco(iris, Vector2.new(0.5, 0.5), Vector2.new(0.5, 0.58), COLORES.OJO_PUPILA, true)
-		marco(iris, Vector2.new(0.34, 0.28), Vector2.new(0.34, 0.27), COLORES.BLANCO, true)
-		marco(iris, Vector2.new(0.15, 0.13), Vector2.new(0.68, 0.77), COLORES.BLANCO, true)
-		marco(ojo, Vector2.new(1.14, 0.13), Vector2.new(0.5, 0.03), COLORES.NEGRO, true)
-		local pesta = marco(ojo, Vector2.new(0.36, 0.1), Vector2.new(0.5 + lado * 0.58, 0.1), COLORES.NEGRO, true)
-		pesta.Rotation = -lado * 28
-
-		-- ceja y rubor
-		local ceja = marco(gui, Vector2.new(0.2, 0.03), Vector2.new(x, 0.27), COLORES.CEJA, true)
-		ceja.Rotation = -lado * 5
-		local rubor = marco(gui, Vector2.new(0.14, 0.07), Vector2.new(x + lado * 0.04, 0.8), COLORES.MEJILLA, true)
-		rubor.BackgroundTransparency = 0.45
-
-		cara.ojos[i] = ojo
-	end
-
-	cara.boca = marco(gui, Vector2.new(0.09, 0.035), Vector2.new(0.5, 0.85), COLORES.BOCA, true)
-	return cara
-end
-
-local function aplicarCara(cara, abierto, estadoBoca)
-	abierto = clamp(abierto, 0.07, 1)
-	if math.abs(abierto - cara.ultOjos) > 0.01 then
-		cara.ultOjos = abierto
-		for _, o in ipairs(cara.ojos) do
-			o.Size = UDim2.fromScale(OJO_W, OJO_H * abierto)
-		end
-	end
-	if estadoBoca ~= cara.ultBoca then
-		cara.ultBoca = estadoBoca
-		local b = BOCAS[estadoBoca] or BOCAS.sonrisa
-		cara.boca.Size = UDim2.fromScale(b[1], b[2])
-	end
-end
-
-local function construirPelo(cabeza, bal)
-	local base, osc, claro = COLORES.PELO, COLORES.PELO_OSC, COLORES.PELO_CLARO
-
-	-- volumen de arriba
-	elipse(cabeza, Vector3.new(2.0, 1.2, 1.9), CFrame.new(0, 0.45, 0.15), base)
-
-	-- pelo de atrás (se balancea)
-	local cfAtras = CFrame.new(0, 0.55, 0.62)
-	local _, wAtras = colgante(cabeza, Vector3.new(1.9, 2.3, 1.0), cfAtras, osc, true)
-	bal[#bal + 1] = { w = wAtras, base = cfAtras, tipo = "pelo", fase = 0.3 }
-
-	-- mechones laterales (se balancean)
-	for i, lado in ipairs({ -1, 1 }) do
-		local cf1 = CFrame.new(lado * 0.95, 0.25, -0.45)
-		local _, w1 = colgante(cabeza, Vector3.new(0.45, 1.8, 0.5), cf1, base, true)
-		bal[#bal + 1] = { w = w1, base = cf1, tipo = "mechon", fase = i * 1.7, lado = lado }
-
-		local cf2 = CFrame.new(lado * 0.8, 0.12, -0.62)
-		local _, w2 = colgante(cabeza, Vector3.new(0.34, 1.05, 0.36), cf2, claro, true)
-		bal[#bal + 1] = { w = w2, base = cf2, tipo = "mechon", fase = i * 2.3 + 1, lado = lado }
-	end
-
-	-- flequillo: x, y, z, ancho, alto, fondo, giro (grados)
-	local flequillos = {
-		{ 0, 0.45, -0.8, 0.6, 0.62, 0.3, 0 },
-		{ -0.45, 0.45, -0.78, 0.55, 0.6, 0.3, 14 },
-		{ 0.45, 0.45, -0.78, 0.55, 0.6, 0.3, -14 },
-		{ -0.78, 0.35, -0.66, 0.5, 0.75, 0.3, 24 },
-		{ 0.78, 0.35, -0.66, 0.5, 0.75, 0.3, -24 },
-	}
-	for _, f in ipairs(flequillos) do
-		elipse(cabeza, Vector3.new(f[4], f[5], f[6]), CFrame.new(f[1], f[2], f[3]) * RZ(math.rad(f[7])), base)
-	end
-end
-
-local function construirSombrero(cabeza, bal)
-	local cfRaiz = CFrame.new(0, 0.95, 0.1)
-	local raizS = crearParte(Vector3.new(0.2, 0.2, 0.2), COLORES.SOMBRERO)
-	raizS.Transparency = 1
-	local w = soldar(cabeza, raizS, cfRaiz)
-	bal[#bal + 1] = { w = w, base = cfRaiz, tipo = "sombrero", fase = 0 }
-
-	local cil = Enum.PartType.Cylinder
-	-- ala ancha
-	parte(raizS, Vector3.new(0.12, 3.9, 3.9), ROT, COLORES.SOMBRERO, cil)
-
-	-- copa curva: cilindros que se van afinando y se doblan hacia atrás
-	local N = 10
-	for i = 0, N - 1 do
-		local t = i / (N - 1)
-		local d = 2.3 * (1 - t) + 0.26 * t
-		local y = 0.18 + i * 0.26
-		local z = 0.8 * t ^ 2.2
-		local a = math.atan(0.75 * t ^ 1.2)
-		parte(raizS, Vector3.new(0.42, d, d), CFrame.new(0, y, z) * RX(a) * ROT, COLORES.SOMBRERO, cil)
-	end
-
-	-- banda y hebilla dorada
-	parte(raizS, Vector3.new(0.3, 2.36, 2.36), CFrame.new(0, 0.2, 0) * ROT, COLORES.BANDA, cil)
-	parte(raizS, Vector3.new(0.5, 0.36, 0.06), CFrame.new(0, 0.2, -1.2), COLORES.ORO)
-	parte(raizS, Vector3.new(0.26, 0.2, 0.08), CFrame.new(0, 0.2, -1.2), COLORES.SOMBRERO)
-end
-
-local function construirCuerpo(m, bal)
-	local torso = m.Torso
-	local cil = Enum.PartType.Cylinder
-
-	-- blusa, collar, lazo azul
-	parte(torso, Vector3.new(0.95, 1.1, 0.06), CFrame.new(0, 0.4, -0.52), COLORES.BLANCO)
-	parte(torso, Vector3.new(1.3, 0.22, 1.1), CFrame.new(0, 1.0, 0), COLORES.BLANCO)
-	local azul = COLORES.LAZO
-	elipse(torso, Vector3.new(0.2, 0.2, 0.2), CFrame.new(0, 0.82, -0.58), azul)
-	elipse(torso, Vector3.new(0.42, 0.28, 0.14), CFrame.new(-0.26, 0.84, -0.58) * RZ(math.rad(20)), azul)
-	elipse(torso, Vector3.new(0.42, 0.28, 0.14), CFrame.new(0.26, 0.84, -0.58) * RZ(math.rad(-20)), azul)
-	parte(torso, Vector3.new(0.14, 0.5, 0.06), CFrame.new(-0.1, 0.5, -0.56) * RZ(math.rad(8)), azul)
-	parte(torso, Vector3.new(0.14, 0.5, 0.06), CFrame.new(0.1, 0.5, -0.56) * RZ(math.rad(-8)), azul)
-
-	-- cinturón con hebilla
-	parte(torso, Vector3.new(2.1, 0.3, 1.1), CFrame.new(0, -0.4, 0), COLORES.CINTURON)
-	parte(torso, Vector3.new(0.42, 0.32, 0.08), CFrame.new(0, -0.4, -0.58), COLORES.ORO)
-
-	-- falda de la túnica (por anillos) con borde blanco y negro
-	parte(torso, Vector3.new(0.55, 2.2, 2.2), CFrame.new(0, -0.75, 0) * ROT, COLORES.TUNICA, cil)
-	parte(torso, Vector3.new(0.55, 2.6, 2.6), CFrame.new(0, -1.2, 0) * ROT, COLORES.TUNICA, cil)
-	parte(torso, Vector3.new(0.55, 3.0, 3.0), CFrame.new(0, -1.65, 0) * ROT, COLORES.TUNICA, cil)
-	parte(torso, Vector3.new(0.09, 3.1, 3.1), CFrame.new(0, -1.93, 0) * ROT, COLORES.BLANCO, cil)
-	parte(torso, Vector3.new(0.12, 3.14, 3.14), CFrame.new(0, -2.0, 0) * ROT, COLORES.NEGRO, cil)
-
-	-- capita corta con dos mitades que ondean
-	parte(torso, Vector3.new(2.3, 0.25, 1.15), CFrame.new(0, 0.9, 0.03), COLORES.CAPA)
-	for i, lado in ipairs({ -1, 1 }) do
-		local cf = CFrame.new(lado * 0.5, 0.92, 0.55)
-		local _, w = colgante(torso, Vector3.new(1.0, 1.45, 0.1), cf, COLORES.CAPA, false)
-		bal[#bal + 1] = { w = w, base = cf, tipo = "capa", fase = i * 1.3 }
-	end
-
-	-- mangas anchas con rayas negro/blanco/negro y manitas
-	for _, nombre in ipairs({ "Left Arm", "Right Arm" }) do
-		local brazo = m[nombre]
-		parte(brazo, Vector3.new(1.2, 0.55, 1.2), CFrame.new(0, -0.7, 0), COLORES.TUNICA_CLARA)
-		parte(brazo, Vector3.new(1.24, 0.08, 1.24), CFrame.new(0, -0.52, 0), COLORES.NEGRO)
-		parte(brazo, Vector3.new(1.24, 0.08, 1.24), CFrame.new(0, -0.62, 0), COLORES.BLANCO)
-		parte(brazo, Vector3.new(1.24, 0.08, 1.24), CFrame.new(0, -0.72, 0), COLORES.NEGRO)
-		elipse(brazo, Vector3.new(0.8, 0.5, 0.8), CFrame.new(0, -1.02, 0), COLORES.PIEL)
-	end
-
-	-- botas
-	for _, nombre in ipairs({ "Left Leg", "Right Leg" }) do
-		local pierna = m[nombre]
-		parte(pierna, Vector3.new(1.1, 0.8, 1.15), CFrame.new(0, -0.6, -0.03), COLORES.BOTAS)
-		parte(pierna, Vector3.new(1.14, 0.12, 1.19), CFrame.new(0, -0.2, -0.03), COLORES.BANDA)
-		elipse(pierna, Vector3.new(0.9, 0.36, 0.6), CFrame.new(0, -0.82, -0.45), COLORES.BOTAS)
-	end
-end
-
-local function construirBaculo(m)
-	local brazo = m["Right Arm"]
-	local largo = 5.6
-	local cfMano = CFrame.new(0, -1.0, -0.12)
-
-	local baculo = crearParte(Vector3.new(0.22, largo, 0.22), COLORES.MADERA, nil, Enum.Material.Wood)
-	local w = soldar(brazo, baculo, cfMano, CFrame.new(0, -0.8, 0))
-
-	local punta = CFrame.new(0, largo / 2 + 0.25, 0)
-	local orbe = crearParte(Vector3.new(0.75, 0.75, 0.75), COLORES.ORBE, Enum.PartType.Ball, Enum.Material.Neon)
-	soldar(baculo, orbe, punta)
-	local anillo = crearParte(Vector3.new(0.08, 1.05, 1.05), COLORES.ORO, Enum.PartType.Cylinder, Enum.Material.Metal)
-	soldar(baculo, anillo, punta * ROT)
-
-	local luz = Instance.new("PointLight")
-	luz.Color = COLORES.MAGIA
-	luz.Brightness = 1.2
-	luz.Range = 9
-	luz.Shadows = false
-	luz.Parent = orbe
-
-	local pe = Instance.new("ParticleEmitter")
-	pe.Texture = "rbxasset://textures/particles/sparkles_main.dds"
-	pe.Color = ColorSequence.new(COLORES.ORBE)
-	pe.LightEmission = 1
-	pe.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.35), NumberSequenceKeypoint.new(1, 0) })
-	pe.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 1) })
-	pe.Lifetime = NumberRange.new(0.7, 1.3)
-	pe.Speed = NumberRange.new(0.5, 2)
-	pe.SpreadAngle = Vector2.new(180, 180)
-	pe.Rate = 6
-	pe.Parent = orbe
-
-	return { w = w, base = cfMano, orbe = orbe, luz = luz, particulas = pe }
-end
-
-local function construirCirculo(m)
-	local p = Instance.new("Part")
-	p.Name = "CirculoMagico"
-	p.Size = Vector3.new(7, 0.1, 7)
-	p.Transparency = 1
-	p.Anchored = true
-	p.CanCollide = false
-	p.CanTouch = false
-	p.CanQuery = false
-	p.Parent = m
-
-	local gui = Instance.new("SurfaceGui")
-	gui.Face = Enum.NormalId.Top
-	gui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
-	gui.CanvasSize = Vector2.new(420, 420)
-	gui.LightInfluence = 0
-	gui.Enabled = false
-	gui.Parent = p
-
-	local trazos = {}
-
-	local function aro(padre, tam, grosor, redondo)
-		local f = Instance.new("Frame")
-		f.AnchorPoint = Vector2.new(0.5, 0.5)
-		f.Position = UDim2.fromScale(0.5, 0.5)
-		f.Size = UDim2.fromScale(tam, tam)
-		f.BackgroundTransparency = 1
-		f.BorderSizePixel = 0
-		if redondo then
-			local c = Instance.new("UICorner")
-			c.CornerRadius = UDim.new(0.5, 0)
-			c.Parent = f
-		end
-		local s = Instance.new("UIStroke")
-		s.Color = COLORES.MAGIA
-		s.Thickness = grosor
-		s.Parent = f
-		trazos[#trazos + 1] = s
-		f.Parent = padre
-		return f
-	end
-
-	local function grupo()
-		local f = Instance.new("Frame")
-		f.AnchorPoint = Vector2.new(0.5, 0.5)
-		f.Position = UDim2.fromScale(0.5, 0.5)
-		f.Size = UDim2.fromScale(1, 1)
-		f.BackgroundTransparency = 1
-		f.BorderSizePixel = 0
-		f.Parent = gui
-		return f
-	end
-
-	aro(gui, 0.98, 4, true)
-	aro(gui, 0.86, 2, true)
-	local g1 = grupo()
-	aro(g1, 0.62, 3, false)
-	local cuad = aro(g1, 0.62, 3, false)
-	cuad.Rotation = 45
-	local g2 = grupo()
-	aro(g2, 0.3, 3, true)
-	local rombo = aro(g2, 0.42, 2, false)
-	rombo.Rotation = 30
-
-	return { parte = p, gui = gui, g1 = g1, g2 = g2, trazos = trazos }
-end
-
-local function ponerNombre(cabeza, altura)
-	local bb = Instance.new("BillboardGui")
-	bb.Size = UDim2.new(0, 220, 0, 34)
-	bb.StudsOffset = Vector3.new(0, altura, 0)
-	bb.MaxDistance = 140
-	bb.AlwaysOnTop = false
-	bb.Parent = cabeza
-
-	local t = Instance.new("TextLabel")
-	t.Size = UDim2.fromScale(1, 1)
-	t.BackgroundTransparency = 1
-	t.Text = CONFIG.NOMBRE
-	t.TextColor3 = COLORES.BLANCO
-	t.TextStrokeTransparency = 1
-	t.Font = Enum.Font.GothamBold
-	t.TextScaled = true
-	t.Parent = bb
-
-	local s = Instance.new("UIStroke")
-	s.Thickness = 2
-	s.Color = Color3.fromRGB(25, 40, 110)
-	s.Parent = t
-end
-
-----------------------------------------------------------------------
--- Rig R6 completo
-----------------------------------------------------------------------
-
-local function construirModelo()
-	local modelo = Instance.new("Model")
-	modelo.Name = "RoxySeguidora"
-
-	local raiz = nuevaParte(modelo, "HumanoidRootPart", Vector3.new(2, 2, 1), COLORES.TUNICA)
-	raiz.Transparency = 1
-	raiz.CanCollide = false
-	local torso = nuevaParte(modelo, "Torso", Vector3.new(2, 2, 1), COLORES.TUNICA)
-	local cabeza = nuevaParte(modelo, "Head", Vector3.new(1.7, 1.5, 1.5), COLORES.PIEL)
-	cabeza.Transparency = 1
-	cabeza.CanCollide = false
-	local brazoI = nuevaParte(modelo, "Left Arm", Vector3.new(1, 2, 1), COLORES.TUNICA)
-	local brazoD = nuevaParte(modelo, "Right Arm", Vector3.new(1, 2, 1), COLORES.TUNICA)
-	local piernaI = nuevaParte(modelo, "Left Leg", Vector3.new(1, 2, 1), COLORES.PIERNAS)
-	local piernaD = nuevaParte(modelo, "Right Leg", Vector3.new(1, 2, 1), COLORES.PIERNAS)
-	brazoI.CanCollide = false
-	brazoD.CanCollide = false
-
-	-- Articulaciones estándar de un rig R6
-	local R = CFrame.new(0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 1, 0)
-	local RD = CFrame.new(0, 0, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0)
-	local RI = CFrame.new(0, 0, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0)
-
-	local J = {
-		raiz = unir("RootJoint", raiz, torso, R, R),
-		cuello = unir("Neck", torso, cabeza, CFrame.new(0, 1, 0) * R, CFrame.new(0, -0.75, 0) * R),
-		hombroD = unir("Right Shoulder", torso, brazoD, CFrame.new(1, 0.5, 0) * RD, CFrame.new(-0.5, 0.5, 0) * RD),
-		hombroI = unir("Left Shoulder", torso, brazoI, CFrame.new(-1, 0.5, 0) * RI, CFrame.new(0.5, 0.5, 0) * RI),
-		caderaD = unir("Right Hip", torso, piernaD, CFrame.new(1, -1, 0) * RD, CFrame.new(0.5, 1, 0) * RD),
-		caderaI = unir("Left Hip", torso, piernaI, CFrame.new(-1, -1, 0) * RI, CFrame.new(-0.5, 1, 0) * RI),
-	}
-	local B = {}
-	for k, j in pairs(J) do
-		B[k] = j.C0
-	end
-
-	local hum = Instance.new("Humanoid")
-	hum.RigType = Enum.HumanoidRigType.R6
-	hum.Parent = modelo
-	modelo.PrimaryPart = raiz
-
-	local info = { juntas = J, base = B, bal = {} }
-
-	-- Decoración: si algo falla, Roxy sigue funcionando
-	local function intentar(nombre, f, ...)
-		local ok, res = pcall(f, ...)
-		if not ok then
-			warn("[Roxy] no se pudo construir " .. nombre .. ": " .. tostring(res))
-			return nil
-		end
-		return res
-	end
-
-	intentar("cabeza", construirCabeza, cabeza)
-	info.cara = intentar("cara", construirCara, cabeza)
-	intentar("pelo", construirPelo, cabeza, info.bal)
-	intentar("sombrero", construirSombrero, cabeza, info.bal)
-	intentar("cuerpo", construirCuerpo, modelo, info.bal)
-	if CONFIG.BACULO then
-		info.baculo = intentar("báculo", construirBaculo, modelo)
-	end
-	if CONFIG.CIRCULO_MAGICO then
-		info.circulo = intentar("círculo", construirCirculo, modelo)
-	end
-
-	return modelo, info
-end
-
-----------------------------------------------------------------------
--- Animaciones propias (procedurales)
-----------------------------------------------------------------------
-
--- Poses de los emotes (valores objetivo; se mezclan suavemente con la pose base)
-local function poseEmote(nombre, te)
-	if nombre == "saludar" then
-		return {
-			oI = 2.45 + 0.32 * math.sin(te * 11),
-			bI = 0.15,
-			cabIn = 0.16,
-			cabAb = -0.08,
-			ojos = 0.14,
-			boca = "feliz",
-			bob = 0.04 * math.abs(math.sin(te * 5.5)),
-		}
-	elseif nombre == "bailar" then
-		local b = math.sin(te * 6)
-		return {
-			bob = 0.12 * math.abs(b),
-			incl = 0.05,
-			giroT = 0.32 * math.sin(te * 3),
-			balT = 0.14 * math.sin(te * 3 + 1.2),
-			pD = 0.42 * b,
-			pI = -0.42 * b,
-			oD = 1.55 + 0.5 * math.sin(te * 6),
-			oI = 1.55 + 0.5 * math.sin(te * 6 + math.pi),
-			bD = 0.1,
-			bI = 0.1,
-			cabIn = 0.22 * math.sin(te * 3),
-			cabDe = 0.35 * math.sin(te * 1.5),
-			cabAb = -0.05,
-			baculo = 0.35 * math.sin(te * 6),
-			ojos = 0.12,
-			boca = "feliz",
-		}
-	elseif nombre == "magia" then
-		return {
-			bD = 1.25,
-			oD = 0.15,
-			baculo = -1.9,
-			bI = 0.45,
-			oI = 0.9,
-			incl = -0.06,
-			cabAb = -0.22,
-			ojos = 1,
-			boca = "o",
-			bob = 0.03 * math.sin(te * 8),
-		}
-	elseif nombre == "mirar" then
-		return {
-			cabDe = 0.9 * math.sin(te * 2.0),
-			cabAb = 0.06,
-			cabIn = 0.08 * math.sin(te * 2.0 + 1),
-		}
-	end
-	return { boca = "feliz" }
-end
-
-local function iniciarAnimacion(roxy, info)
-	local hum = roxy:FindFirstChildOfClass("Humanoid")
-	local raiz = roxy:FindFirstChild("HumanoidRootPart")
-	local J, B = info.juntas, info.base
-
-	local fase, velS, mov, rapido, aire = 0, 0, 0, 0, 0
-	local mirarDe, mirarAb, alfa = 0, 0, 0
-	local proxParp = os.clock() + 1.5
-	local parpT0 = -10
-	local proxAuto = os.clock() + 7
-	local ultimoError = ""
-
-	local function lanzar(nombre, t)
-		local dur = EMOTES[nombre]
-		if not dur or velS > 4 then
-			return
-		end
-		ESTADO.emote = { nombre = nombre, t0 = t, dur = dur, hecho = false }
-		if nombre == "saltito" then
-			hum.Jump = true
-		end
-	end
-
-	local function paso(dt)
-		dt = math.min(dt, 0.1)
-		local t = os.clock()
-
-		if ESTADO.pedido then
-			lanzar(ESTADO.pedido, t)
-			ESTADO.pedido = nil
-		end
-
-		local char = jugador.Character
-		local pr = char and char:FindFirstChild("HumanoidRootPart")
-
-		-- movimiento (suavizado)
-		local v = raiz.AssemblyLinearVelocity
-		local vel = Vector3.new(v.X, 0, v.Z).Magnitude
-		velS = suave(velS, vel, 14, dt)
-		mov = suave(mov, clamp(velS / 6, 0, 1), 12, dt)
-		rapido = suave(rapido, clamp((velS - 17) / 10, 0, 1), 6, dt)
-		aire = suave(aire, (hum.FloorMaterial == Enum.Material.Air) and 1 or 0, 10, dt)
-		if velS > 1 then
-			fase = fase + dt * (5 + velS * 0.5)
-		end
-		local s, c = math.sin(fase), math.cos(fase)
-		local reposo = 1 - mov
-		local resp = math.sin(t * 1.8)
-
-		-- pose base: respirar / caminar / correr
-		local ampP = (0.55 + 0.45 * rapido) * mov
-		local ampB = (0.45 + 0.4 * rapido) * mov
-		local P = {
-			bob = 0.03 * resp * reposo + (0.1 + 0.12 * rapido) * (1 - math.abs(s)) * mov,
-			incl = (0.03 + 0.17 * rapido) * mov,
-			giroT = -0.14 * s * mov,
-			balT = 0.05 * c * mov,
-			pD = ampP * s,
-			pI = -ampP * s,
-			pOut = 0.03,
-			bD = 0.12 - 0.35 * ampB * s,
-			bI = ampB * s,
-			oD = 0.06 + 0.02 * resp * reposo + 0.1 * mov,
-			oI = 0.06 + 0.02 * resp * reposo + 0.1 * mov,
-			cabAb = 0.02 * resp * reposo,
-			cabIn = 0.04 * math.sin(t * 0.9) * reposo,
-			cabDe = 0,
-			baculo = 0,
-			ojos = 1,
-			boca = "sonrisa",
-		}
-		-- compensar la inclinación para que piernas y cabeza no se vean torcidas
-		P.pD = P.pD + P.incl
-		P.pI = P.pI + P.incl
-		P.cabAb = P.cabAb - P.incl * 0.8
-		P.cabDe = P.cabDe + P.giroT * 0.8
-
-		-- en el aire: brazos arriba, piernas separadas
-		if aire > 0.01 then
-			P.pD = lerp(P.pD, 0.5, aire)
-			P.pI = lerp(P.pI, -0.25, aire)
-			P.bD = lerp(P.bD, -0.15, aire)
-			P.bI = lerp(P.bI, -0.15, aire)
-			P.oD = lerp(P.oD, 1.0, aire)
-			P.oI = lerp(P.oI, 1.0, aire)
-			P.bob = P.bob * (1 - aire)
-			if aire > 0.5 then
-				P.boca = "abierta"
-			end
-		elseif rapido > 0.4 then
-			P.boca = "feliz"
-		end
-
-		-- te mira cuando está quieta
-		local objDe, objAb = 0, 0
-		if pr then
-			local rel = raiz.CFrame:PointToObjectSpace(pr.Position + Vector3.new(0, 1.5, 0))
-			local plano = math.sqrt(rel.X * rel.X + rel.Z * rel.Z)
-			objDe = clamp(atan2(rel.X, -rel.Z), -1.1, 1.1) * 0.9
-			objAb = -clamp(atan2(rel.Y - 1.75, math.max(plano, 0.5)), -0.4, 0.4) * 0.7
-		end
-		mirarDe = suave(mirarDe, objDe * reposo, 6, dt)
-		mirarAb = suave(mirarAb, objAb * reposo, 6, dt)
-		P.cabDe = P.cabDe + mirarDe
-		P.cabAb = P.cabAb + mirarAb
-
-		-- emotes
-		local e = ESTADO.emote
-		local fx = 0
-		if e then
-			local te = t - e.t0
-			if te >= e.dur or (velS > 4 and e.nombre ~= "saltito") then
-				ESTADO.emote = nil
-				e = nil
-			else
-				local we = clamp(math.min(te / 0.3, (e.dur - te) / 0.35), 0, 1)
-				for k, val in pairs(poseEmote(e.nombre, te)) do
-					if type(val) == "number" then
-						P[k] = lerp(P[k], val, we)
-					elseif we > 0.3 then
-						P[k] = val
-					end
-				end
-				if e.nombre == "magia" then
-					fx = we
-					if not e.hecho and te > 1.4 and info.baculo then
-						e.hecho = true
-						info.baculo.particulas:Emit(40)
-					end
-				elseif e.nombre == "bailar" then
-					fx = 0.35 * we
-					if te > 3 and te < 5.6 then
-						raiz.CFrame = raiz.CFrame * CFrame.Angles(0, dt * 4.5, 0)
-					end
-				end
-			end
-		end
-
-		-- girar suavemente hacia ti cuando está quieta
-		if pr and reposo > 0.9 and not (e and e.nombre == "bailar") then
-			local d = pr.Position - raiz.Position
-			local destino = Vector3.new(d.X, 0, d.Z)
-			local a = raiz.CFrame.LookVector
-			local actual = Vector3.new(a.X, 0, a.Z)
-			if destino.Magnitude > 1 and actual.Magnitude > 0.01 then
-				local nueva = actual.Unit:Lerp(destino.Unit, 1 - math.exp(-5 * dt))
-				if nueva.Magnitude < 0.01 then
-					nueva = destino.Unit
-				end
-				raiz.CFrame = CFrame.lookAt(raiz.Position, raiz.Position + nueva)
-			end
-		end
-
-		-- parpadeo
-		if t >= proxParp then
-			parpT0 = t
-			proxParp = t + 2 + math.random() * 3
-			if math.random() < 0.2 then
-				proxParp = t + 0.35
-			end
-		end
-		local pa = (t - parpT0) / 0.16
-		if pa >= 0 and pa <= 1 then
-			P.ojos = math.min(P.ojos, 1 - math.sin(pa * math.pi))
-		end
-
-		-- emotes automáticos cuando te quedas quieto
-		if CONFIG.EMOTES_AUTO and not e and velS < 1 and t >= proxAuto then
-			local r = math.random()
-			local n = "magia"
-			if r < 0.35 then
-				n = "mirar"
-			elseif r < 0.6 then
-				n = "saludar"
-			elseif r < 0.8 then
-				n = "saltito"
-			end
-			lanzar(n, t)
-			proxAuto = t + 9 + math.random() * 10
-		end
-
-		-- aplicar la pose a las articulaciones
-		J.raiz.C0 = B.raiz * CFrame.new(0, 0, P.bob) * CFrame.Angles(P.incl, -P.balT, P.giroT)
-		J.cuello.C0 = B.cuello * CFrame.Angles(P.cabAb, -P.cabIn, -P.cabDe)
-		J.hombroD.C0 = B.hombroD * RZ(P.bD) * RX(-P.oD)
-		J.hombroI.C0 = B.hombroI * RZ(-P.bI) * RX(-P.oI)
-		J.caderaD.C0 = B.caderaD * CFrame.new(0, -P.bob, 0) * RX(-P.pOut) * RZ(P.pD)
-		J.caderaI.C0 = B.caderaI * CFrame.new(0, -P.bob, 0) * RX(-P.pOut) * RZ(-P.pI)
-
-		-- movimiento secundario: capa, pelo y sombrero
-		local viento = mov * (0.5 + 0.5 * rapido) + aire * 0.8
-		for _, b in ipairs(info.bal) do
-			local osc = math.sin(t * 5 + b.fase)
-			local lento = math.sin(t * 1.6 + b.fase)
-			local rx, rz = 0, 0
-			if b.tipo == "capa" then
-				rx = -(0.06 + 0.5 * viento) + 0.08 * osc * viento + 0.03 * lento
-				rz = 0.05 * math.sin(t * 3 + b.fase) * viento
-			elseif b.tipo == "pelo" then
-				rx = -(0.05 + 0.3 * viento) + 0.06 * osc * viento + 0.02 * lento
-			elseif b.tipo == "mechon" then
-				rx = -(0.05 + 0.25 * viento) + 0.05 * osc * viento + 0.02 * lento
-				rz = (b.lado or 0) * (0.04 + 0.1 * viento)
-			elseif b.tipo == "sombrero" then
-				rx = 0.03 + 0.1 * rapido * mov + 0.12 * aire + 0.025 * lento + 0.03 * osc * mov
-				rz = 0.03 * math.sin(t * 2.2)
-			end
-			b.w.C0 = b.base * CFrame.Angles(rx, 0, rz)
-		end
-
-		-- cara
-		if info.cara then
-			aplicarCara(info.cara, P.ojos, P.boca)
-		end
-
-		-- báculo: pose, brillo y partículas
-		local bk = info.baculo
-		if bk then
-			bk.w.C0 = bk.base * RX(P.baculo)
-			bk.luz.Brightness = 1.1 + 0.35 * math.sin(t * 3) + 3.5 * fx
-			bk.luz.Range = 9 + 7 * fx
-			bk.particulas.Rate = 6 + 45 * fx
-		end
-
-		-- círculo mágico bajo los pies (suave en reposo, fuerte al lanzar magia)
-		local ci = info.circulo
-		if ci then
-			alfa = suave(alfa, math.max(0.25 * reposo * (1 - aire), fx), 5, dt)
-			local visible = alfa > 0.02
-			ci.gui.Enabled = visible
-			if visible then
-				local tr = 1 - 0.92 * alfa
-				for _, st in ipairs(ci.trazos) do
-					st.Transparency = tr
-				end
-				ci.g1.Rotation = (t * 35) % 360
-				ci.g2.Rotation = (-t * 55) % 360
-				ci.parte.CFrame = CFrame.new(raiz.Position.X, raiz.Position.Y - 2.93, raiz.Position.Z)
-			end
-		end
-	end
-
-	return RunService.Heartbeat:Connect(function(dt)
-		if not roxy.Parent or not raiz.Parent then
-			return
-		end
-		local ok, err = pcall(paso, dt)
-		if not ok and tostring(err) ~= ultimoError then
-			ultimoError = tostring(err)
-			warn("[Roxy] animación: " .. ultimoError)
-		end
-	end)
-end
-
-----------------------------------------------------------------------
--- Crear, colocar y seguirte
-----------------------------------------------------------------------
-
--- Que Roxy no te empuje ni te bloquee
-local function sinColision(roxy, char)
-	for _, a in ipairs(roxy:GetChildren()) do
-		if a:IsA("BasePart") and a.CanCollide then
-			for _, b in ipairs(char:GetChildren()) do
-				if b:IsA("BasePart") then
-					local n = Instance.new("NoCollisionConstraint")
-					n.Part0 = a
-					n.Part1 = b
-					n.Parent = a
-				end
-			end
-		end
-	end
-end
-
-local function crearRoxy()
-	local vieja = workspace:FindFirstChild("RoxySeguidora")
-	if vieja then
-		vieja:Destroy()
-	end
-	ESTADO.emote = nil
-
-	local roxy, info = construirModelo()
-	local hum = roxy:FindFirstChildOfClass("Humanoid")
-	hum.DisplayName = CONFIG.NOMBRE
-	hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-	hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
-	hum.BreakJointsOnDeath = false
-	hum.WalkSpeed = CONFIG.VEL_CAMINAR
-
-	ponerNombre(roxy.Head, 5.4)
-
-	roxy.Parent = workspace
-	local char = jugador.Character
-	local pr = char and char:FindFirstChild("HumanoidRootPart")
-	if pr then
-		roxy:PivotTo(pr.CFrame * CFrame.new(CONFIG.OFFSET))
-	end
-	return roxy, info
-end
-
-local function seguir(roxy)
-	local hum = roxy:FindFirstChildOfClass("Humanoid")
-	local raiz = roxy:FindFirstChild("HumanoidRootPart")
-	if not hum or not raiz then
-		return
-	end
-
-	local atascado = 0
-	local ultimoChar = nil
-
-	while activa() and roxy.Parent and raiz.Parent and hum.Health > 0 do
-		local char = jugador.Character
-		local pr = char and char:FindFirstChild("HumanoidRootPart")
-
-		if pr then
-			if char ~= ultimoChar then
-				ultimoChar = char
-				pcall(sinColision, roxy, char)
-			end
-
-			local destino = (pr.CFrame * CFrame.new(CONFIG.OFFSET)).Position
-			local dist = (pr.Position - raiz.Position).Magnitude
-
-			if dist > CONFIG.DISTANCIA_TELEPORT or raiz.Position.Y < pr.Position.Y - 120 then
-				-- muy lejos o se cayó: aparece a tu lado
-				roxy:PivotTo(CFrame.new(destino + Vector3.new(0, 3, 0)))
-				atascado = 0
-			elseif dist > CONFIG.DISTANCIA_PARAR then
-				-- te sigue (corre si está lejos, igualando tu velocidad)
-				local hp = char:FindFirstChildOfClass("Humanoid")
-				local base = math.max(CONFIG.VEL_CAMINAR, hp and hp.WalkSpeed or 0)
-				hum.WalkSpeed = (dist > CONFIG.DISTANCIA_CORRER) and base * 1.6 or base
-				hum:MoveTo(destino)
-
-				-- si no avanza, salta; si sigue atascada, se teletransporta
-				if raiz.AssemblyLinearVelocity.Magnitude < 1 then
-					atascado = atascado + 1
-					if atascado == 3 then
-						hum.Jump = true
-					elseif atascado >= 12 then
-						roxy:PivotTo(CFrame.new(destino + Vector3.new(0, 3, 0)))
-						atascado = 0
-					end
-				else
-					atascado = 0
-				end
-			else
-				-- está cerca: se queda quieta (la animación se encarga de mirarte)
-				hum:MoveTo(raiz.Position)
-				atascado = 0
-			end
-		end
-
-		task.wait(0.2)
-	end
-end
-
-----------------------------------------------------------------------
--- Panel de botones
-----------------------------------------------------------------------
-
-local function contenedorUI()
-	local ok, ui = pcall(function()
-		return gethui()
-	end)
-	if ok and ui then
-		return ui
-	end
-	local ok2, core = pcall(function()
-		return game:GetService("CoreGui")
-	end)
-	if ok2 and core then
-		return core
-	end
-	return jugador:WaitForChild("PlayerGui")
-end
-
-local function limpiarPanel()
-	local lugares = { contenedorUI(), jugador:FindFirstChild("PlayerGui") }
-	for _, lugar in ipairs(lugares) do
-		local viejo = lugar and lugar:FindFirstChild("RoxyPanel")
-		if viejo then
-			viejo:Destroy()
-		end
-	end
-end
-
-local function crearPanel()
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "RoxyPanel"
-	gui.ResetOnSpawn = false
-	gui.DisplayOrder = 50
-
-	local caja = Instance.new("Frame")
-	caja.BackgroundTransparency = 1
-	caja.Position = UDim2.new(0, 10, 0.4, 0)
-	caja.Size = UDim2.fromOffset(118, 10)
-	caja.AutomaticSize = Enum.AutomaticSize.Y
-	caja.Parent = gui
-
-	local lista = Instance.new("UIListLayout")
-	lista.Padding = UDim.new(0, 5)
-	lista.SortOrder = Enum.SortOrder.LayoutOrder
-	lista.Parent = caja
-
-	local botones = {}
-	local function boton(texto, orden, fn, esToggle)
-		local b = Instance.new("TextButton")
-		b.Size = UDim2.fromOffset(118, 34)
-		b.BackgroundColor3 = esToggle and Color3.fromRGB(70, 105, 225) or Color3.fromRGB(40, 60, 140)
-		b.BackgroundTransparency = 0.12
-		b.TextColor3 = COLORES.BLANCO
-		b.Font = Enum.Font.GothamBold
-		b.TextSize = 15
-		b.Text = texto
-		b.LayoutOrder = orden
-		local c = Instance.new("UICorner")
-		c.CornerRadius = UDim.new(0, 9)
-		c.Parent = b
-		b.Activated:Connect(fn)
-		b.Parent = caja
-		if not esToggle then
-			botones[#botones + 1] = b
-		end
-		return b
-	end
-
-	local abierto = true
-	boton("Roxy  -", 0, function()
-		abierto = not abierto
-		for _, b in ipairs(botones) do
-			b.Visible = abierto
-		end
-	end, true)
-
-	boton("Saludar", 1, function()
-		ESTADO.pedido = "saludar"
-	end)
-	boton("Bailar", 2, function()
-		ESTADO.pedido = "bailar"
-	end)
-	boton("Magia", 3, function()
-		ESTADO.pedido = "magia"
-	end)
-	boton("Saltito", 4, function()
-		ESTADO.pedido = "saltito"
-	end)
-	boton("Quitar", 5, function()
-		workspace:SetAttribute("RoxyCorrida", nil)
-		local r = workspace:FindFirstChild("RoxySeguidora")
-		if r then
-			r:Destroy()
-		end
-		gui:Destroy()
-	end)
-
-	local okP = pcall(function()
-		gui.Parent = contenedorUI()
-	end)
-	if not okP or not gui.Parent then
-		gui.Parent = jugador:WaitForChild("PlayerGui")
-	end
-end
-
-----------------------------------------------------------------------
--- Inicio
-----------------------------------------------------------------------
-
-pcall(limpiarPanel)
-if CONFIG.PANEL then
-	local okPanel, errPanel = pcall(crearPanel)
-	if not okPanel then
-		warn("[Roxy] no se pudo crear el panel: " .. tostring(errPanel))
-	end
-end
-
-task.spawn(function()
-	local fallos = 0
-	while activa() and fallos < 3 do
-		local ok, roxy, info = pcall(crearRoxy)
-		if ok and roxy then
-			local okA, conexion = pcall(iniciarAnimacion, roxy, info)
-			if not okA then
-				warn("[Roxy] no se pudo iniciar la animación: " .. tostring(conexion))
-				conexion = nil
-			end
-
-			local ok2, err = pcall(seguir, roxy)
-			if conexion then
-				conexion:Disconnect()
-			end
-			if ok2 then
-				fallos = 0
-			else
-				fallos = fallos + 1
-				warn("[Roxy] error siguiendo: " .. tostring(err))
-			end
-			if roxy.Parent then
-				roxy:Destroy()
-			end
-		else
-			fallos = fallos + 1
-			warn("[Roxy] no se pudo crear: " .. tostring(roxy))
-		end
-		task.wait(1)
-	end
+local Cfg = env.RoxyConfig or {}
+
+-- ═══════════════ MODO ROXY CHIBI (UGC) ═══════════════
+local ROXY_CHIBI_ASSET_ID = 86866978956131
+
+local chibiLoaded = false
+local chibiOk, chibiModelOrError = pcall(function()
+    local description = Instance.new("HumanoidDescription")
+    description.HatAccessory = tostring(ROXY_CHIBI_ASSET_ID)
+    description.HeightScale = 1
+    description.WidthScale = 1
+    description.DepthScale = 1
+    description.HeadScale = 1
+    description.BodyTypeScale = 0
+    description.ProportionScale = 0
+
+    local model = Players:CreateHumanoidModelFromDescriptionAsync(
+        description,
+        Enum.HumanoidRigType.R15
+    )
+    description:Destroy()
+    return model
 end)
-        
+
+if chibiOk and chibiModelOrError then
+    local avatar = chibiModelOrError
+    avatar.Name = "RoxyChibi"
+    local humanoid = avatar:FindFirstChildOfClass("Humanoid")
+    local root = avatar:FindFirstChild("HumanoidRootPart")
+    local accessory = avatar:FindFirstChildWhichIsA("Accessory", true)
+    local handle = accessory and accessory:FindFirstChild("Handle")
+
+    if humanoid and root and handle then
+        for _, obj in ipairs(avatar:GetDescendants()) do
+            if obj:IsA("BasePart") then
+                local insideAccessory = obj:FindFirstAncestorWhichIsA("Accessory") ~= nil
+                obj.CanCollide = false
+                obj.CanTouch = false
+                obj.CanQuery = false
+                obj.Massless = true
+                if not insideAccessory then
+                    obj.Transparency = 1
+                end
+            elseif obj:IsA("Decal") or obj:IsA("Texture") then
+                if obj:FindFirstAncestorWhichIsA("Accessory") == nil then
+                    obj.Transparency = 1
+                end
+            end
+        end
+
+        humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+        humanoid.AutoRotate = false
+        humanoid.PlatformStand = true
+        avatar.Parent = Workspace.CurrentCamera or Workspace
+
+        local scale = math.clamp(tonumber(Cfg.Scale) or 0.85, 0.35, 1.5)
+        pcall(function() avatar:ScaleTo(scale) end)
+
+        local rootToHandle = root.CFrame:ToObjectSpace(handle.CFrame)
+        local pivotToRoot = avatar:GetPivot():ToObjectSpace(root.CFrame)
+        local offset = Cfg.Offset or Vector3.new(3.4, 0, 3.0)
+        local followSpeed = tonumber(Cfg.FollowSpeed) or 12
+        local currentPivot
+        local destroyed = false
+        local connections = {}
+
+        local companion = {Model = avatar}
+        local function cleanup()
+            if destroyed then return end
+            destroyed = true
+            for _, connection in ipairs(connections) do
+                pcall(function() connection:Disconnect() end)
+            end
+            pcall(function() avatar:Destroy() end)
+            if env.RoxyCompanion == companion then
+                env.RoxyCompanion = nil
+            end
+        end
+        companion.Destroy = cleanup
+        env.RoxyCompanion = companion
+
+        local function update(dt)
+            local character = LocalPlayer.Character
+            local playerRoot = character and character:FindFirstChild("HumanoidRootPart")
+            if not playerRoot or not avatar.Parent then return end
+
+            local look = playerRoot.CFrame.LookVector
+            local flatLook = Vector3.new(look.X, 0, look.Z)
+            if flatLook.Magnitude < 0.001 then
+                flatLook = Vector3.new(0, 0, -1)
+            else
+                flatLook = flatLook.Unit
+            end
+
+            local target = playerRoot.CFrame * CFrame.new(offset.X, offset.Y, offset.Z)
+            local targetPosition = target.Position
+
+            local rayParams = RaycastParams.new()
+            rayParams.FilterType = Enum.RaycastFilterType.Exclude
+            rayParams.FilterDescendantsInstances = {avatar, character}
+            local hit = Workspace:Raycast(
+                targetPosition + Vector3.new(0, 5, 0),
+                Vector3.new(0, -40, 0),
+                rayParams
+            )
+
+            local halfHeight = math.max(handle.Size.Y * 0.5, 0.25)
+            if hit then
+                targetPosition = Vector3.new(targetPosition.X, hit.Position.Y + halfHeight, targetPosition.Z)
+            end
+
+            local horizontal = Vector3.new(
+                targetPosition.X - root.Position.X,
+                0,
+                targetPosition.Z - root.Position.Z
+            )
+            local faceDirection = horizontal.Magnitude > 0.15 and horizontal.Unit or -flatLook
+            local handleGoal = CFrame.lookAt(targetPosition, targetPosition + faceDirection)
+            local rootGoal = handleGoal * rootToHandle:Inverse()
+            local pivotGoal = rootGoal * pivotToRoot:Inverse()
+
+            if not currentPivot then
+                currentPivot = pivotGoal
+            else
+                local alpha = 1 - math.exp(-math.max(followSpeed, 1) * math.min(dt, 0.05))
+                currentPivot = currentPivot:Lerp(pivotGoal, alpha)
+            end
+            avatar:PivotTo(currentPivot)
+        end
+
+        connections[#connections + 1] = RunService.RenderStepped:Connect(function(dt)
+            local success, err = pcall(update, dt)
+            if not success then
+                warn("[Roxy Chibi] " .. tostring(err))
+                cleanup()
+            end
+        end)
+        connections[#connections + 1] = Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+            if avatar.Parent then
+                avatar.Parent = Workspace.CurrentCamera or Workspace
+            end
+        end)
+
+        chibiLoaded = true
+    else
+        warn("[Roxy Chibi] No se pudo encontrar el accesorio chibi dentro del rig. Se usará el modelo procedural.")
+        avatar:Destroy()
+    end
+else
+    warn("[Roxy Chibi] Roblox no pudo cargar el accesorio UGC " .. tostring(ROXY_CHIBI_ASSET_ID) .. ": " .. tostring(chibiModelOrError))
+end
+
+if chibiLoaded then
+    return
+end
+
+local SC = Cfg.Scale or 0.85
+local OFFSET = Cfg.Offset or Vector3.new(3.4, 0, 3.0)
+local OUTLINE = Cfg.Outline ~= false
+local HOP = Cfg.Hop ~= false
+local SPARKLES = Cfg.Sparkles ~= false
+local CAST_MIN = (Cfg.CastEvery and Cfg.CastEvery[1]) or 7
+local CAST_MAX = (Cfg.CastEvery and Cfg.CastEvery[2]) or 12
+
+local COL = {
+    Skin = Cfg.Skin or Color3.fromRGB(252, 229, 215),
+    SkinShade = Color3.fromRGB(238, 200, 188),
+    Hair = Cfg.Hair or Color3.fromRGB(92, 170, 228),
+    HairDark = Color3.fromRGB(62, 132, 200),
+    HairLight = Color3.fromRGB(146, 204, 246),
+    Eye = Cfg.Eye or Color3.fromRGB(70, 150, 235),
+    EyeDark = Color3.fromRGB(30, 74, 160),
+    EyeLight = Color3.fromRGB(150, 224, 255),
+    Pupil = Color3.fromRGB(16, 30, 84),
+    Lash = Color3.fromRGB(30, 34, 86),
+    Cloak = Cfg.Cloak or Color3.fromRGB(112, 74, 48),
+    Dress = Color3.fromRGB(246, 243, 238),
+    Skirt = Color3.fromRGB(34, 32, 44),
+    Blue = Cfg.Trim or Color3.fromRGB(84, 152, 228),
+    Boot = Color3.fromRGB(242, 242, 246),
+    Hat = Cfg.Hat or Color3.fromRGB(38, 34, 48),
+    Wood = Color3.fromRGB(128, 86, 52),
+    Gold = Color3.fromRGB(226, 184, 92),
+    Water = Cfg.Water or Color3.fromRGB(96, 186, 255),
+    Blush = Color3.fromRGB(255, 140, 156),
+    Lip = Color3.fromRGB(206, 104, 116),
+    Mouth = Color3.fromRGB(150, 56, 78),
+    White = Color3.fromRGB(255, 255, 255),
+    Outline = Cfg.OutlineColor or Color3.fromRGB(34, 26, 62),
+}
+
+local V3, CF, ANG, PI = Vector3.new, CFrame.new, CFrame.Angles, math.pi
+local NSK = NumberSequenceKeypoint
+local HIDE = CF(0, -5000, 0)
+local K2 = SC * 2
+local sides = {1, -1}
+
+-- ═══════════════ modelo ═══════════════
+local model = Instance.new("Model")
+model.Name = HttpService:GenerateGUID(false)
+local body = Instance.new("Model")
+body.Name = "B"
+body.Parent = model
+local fx = Instance.new("Folder")
+fx.Name = "F"
+fx.Parent = model
+
+local parts, cfs, count = {}, {}, 0
+local function mk(size, color, material, kind, trans, parent)
+    local p = Instance.new("Part")
+    p.Anchored = true
+    p.CanCollide = false
+    p.CanQuery = false
+    p.CanTouch = false
+    p.Massless = true
+    p.Color = color
+    p.Material = material or Enum.Material.SmoothPlastic
+    p.Transparency = trans or 0
+    if kind == "C" then
+        p.Shape = Enum.PartType.Cylinder
+    else
+        local m = Instance.new("SpecialMesh")
+        m.MeshType = Enum.MeshType.Sphere
+        m.Parent = p
+    end
+    p.Size = V3(math.max(size.X * SC, 0.05), math.max(size.Y * SC, 0.05), math.max(size.Z * SC, 0.05))
+    p.CastShadow = math.max(size.X, size.Y, size.Z) * SC > 0.9
+    p.Parent = parent or body
+    count += 1
+    parts[count] = p
+    cfs[count] = HIDE
+    return count, p
+end
+
+local function setSize(idx, v)
+    parts[idx].Size = V3(math.max(v.X * SC, 0.05), math.max(v.Y * SC, 0.05), math.max(v.Z * SC, 0.05))
+end
+
+local function between(idx, a, b, up)
+    if (b - a).Magnitude > 1e-4 then
+        cfs[idx] = CFrame.lookAt((a + b) / 2, b, up)
+    end
+end
+
+local function angDiff(a, b)
+    return ((a - b + PI) % (2 * PI)) - PI
+end
+
+local function smooth(x)
+    x = math.clamp(x, 0, 1)
+    return x * x * (3 - 2 * x)
+end
+
+local function solve(pts, rests, sp, kf, dt, fresh)
+    for i = 1, #rests do
+        local r = rests[i]
+        local p = fresh and r or pts[i]:Lerp(r, 1 - math.exp(-dt * kf[i]))
+        local d = p - pts[i - 1]
+        if d.Magnitude < 1e-4 then
+            d = r - pts[i - 1]
+        end
+        if d.Magnitude < 1e-4 then
+            d = V3(0, -1, 0)
+        end
+        pts[i] = pts[i - 1] + d.Unit * sp
+    end
+end
+
+local function ik(S, Tg, l1, l2, pole)
+    local v = Tg - S
+    local dir = v.Magnitude > 1e-4 and v.Unit or V3(0, -1, 0)
+    local d = math.clamp(v.Magnitude, 0.05, l1 + l2 - 0.01)
+    local a = (l1 * l1 - l2 * l2 + d * d) / (2 * d)
+    local h = math.sqrt(math.max(l1 * l1 - a * a, 0))
+    local pv = pole - dir * pole:Dot(dir)
+    pv = pv.Magnitude > 1e-4 and pv.Unit or V3(0, 0, 1)
+    return S + dir * a + pv * h
+end
+
+-- ═══════════════ cuerpo ═══════════════
+local legs = {}
+for _, s in ipairs(sides) do
+    local l = {side = s}
+    l.th = mk(V3(0.62, 0.98, 0.64), COL.Boot)
+    l.sh = mk(V3(0.56, 1.0, 0.58), COL.Boot)
+    l.ft = mk(V3(0.58, 0.34, 0.95), COL.Boot)
+    l.bd = mk(V3(0.1, 0.68, 0.68), COL.Blue, nil, "C")
+    legs[#legs + 1] = l
+end
+
+local tor = {}
+tor.waist = mk(V3(0.95, 0.7, 0.72), COL.Dress)
+tor.chest = mk(V3(1.2, 1.25, 0.88), COL.Dress)
+tor.skirt = mk(V3(1.6, 0.8, 1.45), COL.Skirt)
+tor.hem = mk(V3(0.1, 1.52, 1.4), COL.Dress, nil, "C")
+tor.trim = mk(V3(0.06, 1.62, 1.52), COL.Blue, nil, "C")
+tor.neck = mk(V3(0.5, 0.55, 0.5), COL.Skin)
+tor.bowK = mk(V3(0.16, 0.16, 0.12), COL.Blue)
+tor.bowL = mk(V3(0.34, 0.2, 0.1), COL.Blue)
+tor.bowR = mk(V3(0.34, 0.2, 0.1), COL.Blue)
+tor.mantle = mk(V3(1.95, 0.85, 1.45), COL.Cloak)
+tor.clasp = mk(V3(0.2, 0.2, 0.1), COL.Gold)
+
+local arms = {}
+for si = 1, 2 do
+    local a = {}
+    a.up = mk(V3(0.64, 0.64, 1.0), COL.Cloak)
+    a.lo = mk(V3(0.76, 0.76, 1.0), COL.Cloak)
+    a.cuff = mk(V3(0.52, 0.52, 0.26), COL.Dress)
+    a.hd = mk(V3(0.36, 0.36, 0.36), COL.Skin)
+    arms[si] = a
+end
+
+-- ═══════════════ cabeza ═══════════════
+local HA, HB, HZ = 0.925, 0.86, 0.89
+
+local function surf(x, y, lift)
+    local zz = -HZ * math.sqrt(math.max(1 - (x / HA) ^ 2 - (y / HB) ^ 2, 0.02))
+    local n = V3(x / (HA * HA), y / (HB * HB), zz / (HZ * HZ)).Unit
+    local p = V3(x, y, zz) + n * (lift or 0)
+    return CF(p * SC) * CFrame.lookAt(V3(0, 0, 0), n)
+end
+
+local hd = {}
+hd.head = mk(V3(1.85, 1.72, 1.78), COL.Skin)
+hd.cap = mk(V3(2.0, 1.75, 1.9), COL.Hair)
+hd.back = mk(V3(1.75, 1.6, 0.9), COL.Hair)
+
+local statIdx, statCF = {}, {}
+local function stat(idx, cf)
+    statIdx[#statIdx + 1] = idx
+    statCF[#statCF + 1] = cf
+end
+stat(hd.head, CF(0, 0, 0))
+stat(hd.cap, CF(0, 0.25 * SC, 0.14 * SC))
+stat(hd.back, CF(0, -0.12 * SC, 0.72 * SC))
+
+local BANG = {
+    {-0.76, 0.40, 0.11, 0.44, 0.72},
+    {-0.42, 0.53, 0.12, 0.46, 0.70},
+    {0.0, 0.59, 0.12, 0.46, 0.64},
+    {0.42, 0.53, 0.12, 0.46, 0.70},
+    {0.76, 0.40, 0.11, 0.44, 0.72},
+}
+for _, b in ipairs(BANG) do
+    local idx = mk(V3(b[4], b[5], 0.3), COL.Hair)
+    stat(idx, surf(b[1], b[2], b[3]) * ANG(0.25, 0, b[1] * 0.4))
+end
+
+hd.mid, hd.side, hd.ear, hd.tie = {}, {}, {}, {}
+hd.eye, hd.lash, hd.wing, hd.brow, hd.blush, hd.mL = {}, {}, {}, {}, {}, {}
+for si, s in ipairs(sides) do
+    hd.mid[si] = mk(V3(0.17, 0.9, 0.2), COL.HairDark)
+    stat(hd.mid[si], surf(s * 0.2, 0.17, 0.1) * ANG(0.12, 0, -s * 0.08))
+    hd.side[si] = mk(V3(0.34, 1.25, 0.36), COL.Hair)
+    stat(hd.side[si], CF(s * 0.92 * SC, -0.3 * SC, -0.2 * SC) * ANG(0, 0, s * 0.1))
+    hd.ear[si] = mk(V3(0.2, 0.34, 0.2), COL.Skin)
+    stat(hd.ear[si], CF(s * 0.93 * SC, -0.1 * SC, 0.05 * SC))
+    hd.tie[si] = mk(V3(0.3, 0.3, 0.3), COL.Blue)
+    stat(hd.tie[si], CF(s * 0.66 * SC, -0.5 * SC, 0.62 * SC))
+    hd.blush[si] = mk(V3(0.38, 0.19, 0.05), COL.Blush, nil, nil, 0.42)
+    stat(hd.blush[si], surf(s * 0.68, -0.33, 0) * ANG(0, 0, s * 0.12))
+end
+hd.nose = mk(V3(0.09, 0.07, 0.07), COL.SkinShade)
+stat(hd.nose, surf(0, -0.29, 0.015))
+
+local NEON = Enum.Material.Neon
+local EYE_L = {
+    {0.66, 0.82, 0.12, COL.Lash, 0, 0.03, -0.01, nil, 0},
+    {0.56, 0.70, 0.14, COL.White, 0, 0, 0.0, nil, 0},
+    {0.50, 0.64, 0.10, COL.EyeDark, 0, -0.01, 0.050, nil, 1},
+    {0.45, 0.55, 0.10, COL.Eye, 0, -0.07, 0.068, nil, 1},
+    {0.34, 0.24, 0.08, COL.EyeLight, 0, -0.20, 0.086, nil, 1},
+    {0.18, 0.32, 0.07, COL.Pupil, 0, -0.03, 0.104, nil, 1},
+    {0.17, 0.19, 0.05, COL.White, 0.11, 0.14, 0.124, NEON, 0.3},
+    {0.08, 0.08, 0.04, COL.White, -0.11, -0.17, 0.124, NEON, 0.3},
+}
+local FACE = {eye = {}, brow = {}, mouthL = {}}
+for si, s in ipairs(sides) do
+    FACE.eye[si] = surf(s * 0.47, -0.10, 0)
+    FACE.brow[si] = surf(s * 0.50, 0.42, 0.03)
+    FACE.mouthL[si] = surf(s * 0.075, -0.53, 0.01)
+    hd.eye[si] = {}
+    for k, L in ipairs(EYE_L) do
+        hd.eye[si][k] = mk(V3(L[1], L[2], L[3]), L[4], L[8])
+    end
+    hd.lash[si] = mk(V3(0.64, 0.11, 0.16), COL.Lash)
+    hd.wing[si] = mk(V3(0.22, 0.07, 0.12), COL.Lash)
+    hd.brow[si] = mk(V3(0.38, 0.07, 0.10), COL.EyeDark)
+    hd.mL[si] = mk(V3(0.15, 0.05, 0.06), COL.Lip)
+end
+FACE.mouthO = surf(0, -0.54, 0.01)
+hd.mO = mk(V3(0.16, 0.08, 0.07), COL.Mouth)
+local eyeO = {-1, -1}
+local hat = {tip = {}}
+hat.brim = mk(V3(0.1, 2.9, 2.9), COL.Hat, nil, "C")
+hat.band = mk(V3(0.14, 1.82, 1.82), COL.Blue, nil, "C")
+hat.buckle = mk(V3(0.34, 0.3, 0.1), COL.Gold)
+hat.c1 = mk(V3(1.75, 1.1, 1.75), COL.Hat)
+hat.c2 = mk(V3(1.3, 0.95, 1.3), COL.Hat)
+hat.c3 = mk(V3(0.95, 0.8, 0.95), COL.Hat)
+local TP_N, TP_SP = 4, 0.38
+local tipW = {0.76, 0.58, 0.42, 0.28}
+local KF_TIP = {9, 9, 9, 9}
+for i = 1, TP_N do
+    hat.tip[i] = mk(V3(tipW[i], tipW[i], TP_SP * 1.9), COL.Hat)
+end
+
+local BR_N, BR_SP = 6, 0.34
+local KF_BR = {}
+for i = 1, BR_N do
+    KF_BR[i] = 9 - i * 0.7
+end
+local braids = {}
+for si = 1, 2 do
+    local b = {seg = {}}
+    for i = 1, BR_N do
+        local w = i % 2 == 1 and 0.4 or 0.34
+        b.seg[i] = mk(V3(w, w * 0.95, BR_SP * 1.9), i % 2 == 1 and COL.Hair or COL.HairDark)
+    end
+    b.tie = mk(V3(0.28, 0.28, 0.28), COL.Blue)
+    b.tuft = mk(V3(0.3, 0.3, 0.46), COL.Hair)
+    braids[si] = b
+end
+
+local CL_N, CL_SP = 3, 0.62
+local KF_CL = {}
+for i = 1, CL_N do
+    KF_CL[i] = 8 - i * 0.8
+end
+local cloakBase = {{-0.95, 0.15}, {-0.5, 0.45}, {0, 0.55}, {0.5, 0.45}, {0.95, 0.15}}
+local cloak = {}
+for k = 1, 5 do
+    cloak[k] = {}
+    for i = 1, CL_N do
+        cloak[k][i] = mk(V3(0.3, 0.85, CL_SP * 1.9), COL.Cloak)
+    end
+end
+
+local stf = {}
+stf.shaft = mk(V3(4.3, 0.15, 0.15), COL.Wood, nil, "C")
+stf.ring = mk(V3(0.08, 0.62, 0.62), COL.Gold, nil, "C")
+stf.cup = mk(V3(0.42, 0.44, 0.44), COL.Gold, nil, "C")
+stf.gem = mk(V3(0.5, 0.66, 0.5), COL.Water, NEON, nil, 0.15, fx)
+
+local orb = mk(V3(1, 1, 1), COL.Water, Enum.Material.Glass, nil, 0.4, fx)
+parts[orb].Reflectance = 0.1
+local core = mk(V3(1, 1, 1), Color3.fromRGB(210, 240, 255), NEON, nil, 0.5, fx)
+local trail = mk(V3(0.3, 0.3, 0.3), COL.White, nil, nil, 1, fx)
+
+local gemPart = parts[stf.gem]
+local auraEm = Instance.new("ParticleEmitter")
+auraEm.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+auraEm.Color = ColorSequence.new(COL.White, COL.Water)
+auraEm.LightEmission = 1
+auraEm.Size = NumberSequence.new({NSK.new(0, 0.14 * K2), NSK.new(1, 0)})
+auraEm.Lifetime = NumberRange.new(1.1, 1.8)
+auraEm.Speed = NumberRange.new(0.4 * K2, 1.2 * K2)
+auraEm.SpreadAngle = Vector2.new(180, 180)
+auraEm.Acceleration = V3(0, 0.6, 0)
+auraEm.Rate = 7
+auraEm.Parent = gemPart
+
+local light = Instance.new("PointLight")
+light.Color = COL.Water
+light.Range = 10
+light.Brightness = 0.9
+light.Parent = gemPart
+
+local orbEm = Instance.new("ParticleEmitter")
+orbEm.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+orbEm.Color = ColorSequence.new(Color3.fromRGB(220, 245, 255), COL.Water)
+orbEm.LightEmission = 0.8
+orbEm.Size = NumberSequence.new({NSK.new(0, 0.3 * K2), NSK.new(1, 0)})
+orbEm.Lifetime = NumberRange.new(0.5, 0.9)
+orbEm.Speed = NumberRange.new(3 * K2, 7 * K2)
+orbEm.SpreadAngle = Vector2.new(180, 180)
+orbEm.Drag = 1.5
+orbEm.Rate = 0
+orbEm.Parent = parts[orb]
+
+local stepEm = Instance.new("ParticleEmitter")
+stepEm.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+stepEm.Color = ColorSequence.new(COL.White, COL.Water)
+stepEm.LightEmission = 1
+stepEm.Size = NumberSequence.new({NSK.new(0, 0.2 * K2), NSK.new(1, 0)})
+stepEm.Lifetime = NumberRange.new(0.5, 0.9)
+stepEm.Speed = NumberRange.new(0.2 * K2, 0.8 * K2)
+stepEm.SpreadAngle = Vector2.new(180, 180)
+stepEm.Acceleration = V3(0, 1.4, 0)
+stepEm.Rate = 0
+stepEm.Parent = parts[trail]
+
+if OUTLINE then
+    local hl = Instance.new("Highlight")
+    hl.Adornee = body
+    hl.FillTransparency = 1
+    hl.OutlineColor = COL.Outline
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.Occluded
+    hl.Parent = model
+end
+
+local function attach()
+    model.Parent = Workspace.CurrentCamera or Workspace
+end
+attach()
+
+local rp = RaycastParams.new()
+rp.FilterType = Enum.RaycastFilterType.Exclude
+rp.RespectCanCollide = true
+rp.IgnoreWater = true
+
+local function refreshFilter()
+    local list = {model}
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl.Character then
+            list[#list + 1] = pl.Character
+        end
+    end
+    rp.FilterDescendantsInstances = list
+end
+
+local function groundAt(x, z, fromY)
+    local r = Workspace:Raycast(V3(x, fromY, z), V3(0, -60, 0), rp)
+    return r and r.Position.Y
+end
+
+local function poseLegs(B, phase, sf, tuck)
+    for _, l in ipairs(legs) do
+        local ph = phase + (l.side == 1 and 0 or PI)
+        local a = math.sin(ph) * 0.55 * sf + tuck * 0.35
+        local kb = math.max(0, math.cos(ph)) * 0.8 * sf + tuck * 0.9
+        local hip = B * CF(l.side * 0.36 * SC, 1.78 * SC, 0) * ANG(a, 0, 0)
+        cfs[l.th] = hip * CF(0, -0.44 * SC, 0)
+        cfs[l.bd] = hip * CF(0, -0.1 * SC, 0) * ANG(0, 0, PI / 2)
+        local knee = hip * CF(0, -0.86 * SC, 0) * ANG(-kb, 0, 0)
+        cfs[l.sh] = knee * CF(0, -0.45 * SC, 0)
+        local foot = knee * CF(0, -0.88 * SC, 0) * ANG(-a + kb, 0, 0)
+        cfs[l.ft] = foot * CF(0, 0.12 * SC, -0.15 * SC)
+    end
+end
+
+local function poseHead(HC, o, mo, brow, ex, ey)
+    for n = 1, #statIdx do
+        cfs[statIdx[n]] = HC * statCF[n]
+    end
+    for si, s in ipairs(sides) do
+        local op = o[si]
+        local eb = HC * FACE.eye[si]
+        local lay = hd.eye[si]
+        if math.abs(op - eyeO[si]) > 0.003 then
+            eyeO[si] = op
+            for k, L in ipairs(EYE_L) do
+                setSize(lay[k], V3(L[1], L[2] * op, L[3]))
+            end
+            setSize(hd.lash[si], V3(0.64, 0.11 * (0.55 + 0.45 * op), 0.16))
+        end
+        for k, L in ipairs(EYE_L) do
+            local f = L[9]
+            cfs[lay[k]] = eb * CF((L[5] + ex * f) * SC, (L[6] * op + ey * f) * SC, -L[7] * SC)
+        end
+        cfs[hd.lash[si]] = eb * CF(0, 0.355 * op * SC, -0.13 * SC) * ANG(0, 0, s * 0.1)
+        cfs[hd.wing[si]] = eb * CF(s * 0.31 * SC, (0.33 * op + 0.015) * SC, -0.12 * SC) * ANG(0, 0, s * 0.5)
+        cfs[hd.brow[si]] = HC * FACE.brow[si] * CF(0, brow * SC, 0) * ANG(0, 0, -s * (0.1 + brow * 0.6))
+    end
+    if mo < 0.06 then
+        for si, s in ipairs(sides) do
+            cfs[hd.mL[si]] = HC * FACE.mouthL[si] * ANG(0, 0, s * 0.35)
+        end
+        cfs[hd.mO] = HIDE
+    else
+        for si = 1, 2 do
+            cfs[hd.mL[si]] = HIDE
+        end
+        setSize(hd.mO, V3(0.14 + 0.1 * mo, 0.05 + 0.17 * mo, 0.07))
+        cfs[hd.mO] = HC * FACE.mouthO
+    end
+end
+local t, phase = 0, 0
+local pos, vel = nil, Vector3.zero
+local yaw, ay, hyaw, hpitch = 0, 0, 0, 0
+local emote, emoteStart, emoteDur, nextEmote = nil, 0, 3, 6
+local burstDone, orbWasOn = false, false
+local nextBlink, blinkStart = 3, -10
+local rcChar, filterT = nil, 0
+local braidPts = {{}, {}}
+local cloakPts = {{}, {}, {}, {}, {}}
+local tipPts = {}
+local hopY, hopV, wasJump = 0, 0, false
+local eyeX, eyeY, eyeTX, eyeTY, nextGlance = 0, 0, 0, 0, 2
+local roll = 0
+
+local function step(dt)
+    dt = math.min(dt, 0.05)
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then
+        return
+    end
+    t += dt
+    if char ~= rcChar or t - filterT > 3 then
+        rcChar = char
+        filterT = t
+        refreshFilter()
+    end
+
+    local hp = hrp.Position
+    local look = hrp.CFrame.LookVector
+    local hy0 = math.atan2(-look.X, -look.Z)
+    local feetY = hp.Y - 3
+    local fresh = false
+    if not pos then
+        ay, yaw = hy0, hy0
+        local tp0 = hp + ANG(0, ay, 0) * OFFSET
+        pos = V3(tp0.X, groundAt(tp0.X, tp0.Z, hp.Y) or feetY, tp0.Z)
+        fresh = true
+    end
+
+    ay += angDiff(hy0, ay) * (1 - math.exp(-dt * 2.2))
+    local tp = hp + ANG(0, ay, 0) * OFFSET
+    local flat = V3(tp.X - hp.X, 0, tp.Z - hp.Z)
+    if flat.Magnitude > 0.5 then
+        local hit = Workspace:Raycast(hp, flat, rp)
+        if hit then
+            tp = hp + flat.Unit * math.max(hit.Distance - 1.6, 1.2)
+        end
+    end
+    local to = V3(tp.X - pos.X, 0, tp.Z - pos.Z)
+    local dist = to.Magnitude
+    if dist > 55 or math.abs(feetY - pos.Y) > 40 then
+        pos = V3(tp.X, groundAt(tp.X, tp.Z, hp.Y) or feetY, tp.Z)
+        vel = Vector3.zero
+        fresh = true
+        to, dist = Vector3.zero, 0
+    end
+
+    local pv = hrp.AssemblyLinearVelocity
+    local pspd = V3(pv.X, 0, pv.Z).Magnitude
+    local maxSp = math.max(14, pspd * 1.2 + 6)
+    local desired = dist > 0.9 and to.Unit * math.min(maxSp, dist * 3.2) or Vector3.zero
+    vel = vel:Lerp(desired, 1 - math.exp(-dt * 7))
+    local sp = vel.Magnitude
+    local np = pos + vel * dt
+    local gy = groundAt(np.X, np.Z, math.max(pos.Y + 3.5, hp.Y))
+    np = V3(np.X, pos.Y + ((gy or feetY) - pos.Y) * (1 - math.exp(-dt * 16)), np.Z)
+    pos = np
+
+    local moving = sp > 1.2
+    local toP = hp - pos
+    local fd = moving and vel or V3(toP.X, 0, toP.Z)
+    if fd.Magnitude > 0.05 then
+        local dy = math.atan2(-fd.X, -fd.Z)
+        yaw += angDiff(dy, yaw) * (1 - math.exp(-dt * (moving and 9 or 4)))
+    end
+    local sf = math.clamp(sp / 9, 0, 1)
+    phase = (phase + dt * sp * 0.8) % (2 * PI)
+
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local jumping = hum ~= nil and hum:GetState() == Enum.HumanoidStateType.Jumping
+    if HOP and jumping and not wasJump and hopY <= 0 then
+        hopV = 15
+    end
+    wasJump = jumping
+    if hopV ~= 0 or hopY > 0 then
+        hopV -= 70 * dt
+        hopY += hopV * dt
+        if hopY <= 0 then
+            hopY, hopV = 0, 0
+        end
+    end
+    local air = math.clamp(hopY / 1.0, 0, 1)
+
+    if not emote and t >= nextEmote and sp < 4 then
+        emote = math.random() < 0.65 and "cast" or "wave"
+        emoteStart = t
+        emoteDur = emote == "cast" and 3.0 or 2.4
+        burstDone = false
+    end
+    local p = 0
+    if emote then
+        p = (t - emoteStart) / emoteDur
+        if p >= 1 or sp > 6 then
+            emote = nil
+            nextEmote = t + CAST_MIN + math.random() * math.max(CAST_MAX - CAST_MIN, 0)
+            p = 0
+        end
+    end
+    local isCast, isWave = emote == "cast", emote == "wave"
+    local lift = isCast and math.min(smooth(p / 0.2), smooth((1 - p) / 0.15)) or 0
+    local wv = isWave and math.min(smooth(p / 0.15), smooth((1 - p) / 0.15)) or 0
+    local lift2 = math.max(lift, air * 0.6)
+
+    local drop = 1.74 * (1 - math.cos(0.55 * sf * math.abs(math.sin(phase)))) * SC
+    local breath = math.sin(t * 1.8) * 0.02 * SC
+    local B = CF(pos + V3(0, breath - drop + hopY, 0)) * ANG(0, yaw, 0) * ANG(-0.08 * sf, 0, math.sin(phase) * 0.035 * sf)
+    local right = B.RightVector
+    local function rel(x, y, z)
+        return B * CF(x * SC, y * SC, z * SC)
+    end
+    local lag = -vel
+
+    poseLegs(B, phase, sf, air)
+
+    cfs[tor.waist] = rel(0, 2.05, 0)
+    cfs[tor.chest] = rel(0, 2.52, 0)
+    cfs[tor.skirt] = rel(0, 1.82, 0) * ANG(math.sin(phase) * 0.05 * sf, 0, math.sin(phase + 1.2) * 0.04 * sf)
+    cfs[tor.hem] = rel(0, 1.5, 0) * ANG(0, 0, PI / 2)
+    cfs[tor.trim] = rel(0, 1.58, 0) * ANG(0, 0, PI / 2)
+    cfs[tor.neck] = rel(0, 3.0, 0)
+    cfs[tor.bowK] = rel(0, 2.78, -0.47)
+    cfs[tor.bowL] = rel(-0.2, 2.78, -0.47) * ANG(0, 0, 0.35)
+    cfs[tor.bowR] = rel(0.2, 2.78, -0.47) * ANG(0, 0, -0.35)
+    cfs[tor.mantle] = rel(0, 2.95, 0.08)
+    cfs[tor.clasp] = rel(0, 2.56, -0.5)
+
+    local H = V3(1.0, 2.0, -0.5) + V3(0, 0.05 * math.sin(phase * 2) * sf, -0.12 * math.sin(phase) * sf)
+    H = H:Lerp(V3(1.05, 2.7, -0.95), lift2)
+    local tilt = 0.06 * sf * math.sin(phase) + lift2 * 0.45
+    local staffCF = B * CF(H * SC) * ANG(-tilt, 0, -0.04)
+    local function st(x, y, z)
+        return staffCF * CF(x * SC, y * SC, z * SC)
+    end
+    cfs[stf.shaft] = st(0, 0.28, 0) * ANG(0, 0, PI / 2)
+    cfs[stf.ring] = st(0, 2.3, 0) * ANG(0, 0, PI / 2)
+    cfs[stf.cup] = st(0, 2.5, 0) * ANG(0, 0, PI / 2)
+    local gemCF = st(0, 2.98, 0)
+    cfs[stf.gem] = gemCF
+    local cp = gemCF.Position
+
+    local SR = B * (V3(0.86, 2.8, 0) * SC)
+    local WR = staffCF.Position
+    local ER = ik(SR, WR, 0.8 * SC, 0.8 * SC, B:VectorToWorldSpace(V3(0.8, -0.6, 0.9)))
+    between(arms[1].up, SR, ER, right)
+    between(arms[1].lo, ER, WR, right)
+    cfs[arms[1].hd] = CF(WR)
+    local fr = (WR - ER)
+    fr = (fr.Magnitude > 1e-4 and fr.Unit or V3(0, -1, 0))
+    between(arms[1].cuff, WR - fr * 0.22 * SC, WR - fr * 0.02 * SC, right)
+
+    local SL = B * (V3(-0.86, 2.8, 0) * SC)
+    local aL = math.sin(phase) * 0.6 * sf + lift2 * 0.9
+    local d1 = V3(-0.1, -math.cos(aL), -math.sin(aL)).Unit
+    local bL = 0.3 + math.max(0, math.sin(phase)) * 0.5 * sf + lift2 * 0.5
+    local d2 = V3(-0.06, -math.cos(aL + bL), -math.sin(aL + bL)).Unit
+    if wv > 0 then
+        local w = math.sin(t * 11) * 0.4
+        d1 = d1:Lerp(V3(-0.76, 0.5, -0.25).Unit, wv).Unit
+        d2 = d2:Lerp(V3(-0.25 + w, 0.95, -0.12).Unit, wv).Unit
+    end
+    local EL = SL + B:VectorToWorldSpace(d1) * 0.8 * SC
+    local WL = EL + B:VectorToWorldSpace(d2) * 0.8 * SC
+    between(arms[2].up, SL, EL, right)
+    between(arms[2].lo, EL, WL, right)
+    cfs[arms[2].hd] = CF(WL)
+    local fl = B:VectorToWorldSpace(d2)
+    between(arms[2].cuff, WL - fl * 0.22 * SC, WL - fl * 0.02 * SC, right)
+
+    if t >= nextBlink then
+        blinkStart = t
+        nextBlink = t + 2.5 + math.random() * 2.5
+    end
+    local bp = (t - blinkStart) / 0.2
+    local blink = (bp >= 0 and bp <= 1) and math.sin(PI * bp) or 0
+    local openAmt = 1 - wv * 0.3
+    local o1 = math.max(0.06, openAmt * (1 - blink))
+    local o2 = o1
+    if isWave and p > 0.2 and p < 0.85 then
+        o2 = math.max(0.06, o1 * (1 - 0.95 * wv))
+    end
+
+    if t >= nextGlance then
+        nextGlance = t + 1.2 + math.random() * 2.5
+        eyeTX = (math.random() - 0.5) * 0.04
+        eyeTY = (math.random() - 0.5) * 0.04
+    end
+    local gy2 = lift * 0.03 + eyeTY
+    eyeX += (eyeTX - eyeX) * (1 - math.exp(-dt * 8))
+    eyeY += (gy2 - eyeY) * (1 - math.exp(-dt * 8))
+
+    local headBase = B * CF(0, 3.62 * SC, 0)
+    local hw = headBase.Position
+    local tl = hp + V3(0, 1.5, 0) - hw
+    local ld = B:VectorToObjectSpace(tl.Magnitude > 0.1 and tl.Unit or V3(0, 0, -1))
+    local lf = moving and 0.35 or 1
+    local yawOff = math.clamp(math.atan2(-ld.X, -ld.Z), -0.9, 0.9) * lf
+    local pitchOff = math.clamp(math.asin(math.clamp(ld.Y, -1, 1)), -0.35, 0.35) * lf
+    hyaw += (yawOff - hyaw) * (1 - math.exp(-dt * 5))
+    hpitch += (pitchOff - hpitch) * (1 - math.exp(-dt * 5))
+    local rollT = (1 - sf) * (0.05 * math.sin(t * 0.9) + 0.03) + wv * 0.1
+    roll += (rollT - roll) * (1 - math.exp(-dt * 4))
+    local HC = headBase * ANG(0, hyaw, 0) * ANG(hpitch, 0, 0) * ANG(0, 0, roll)
+    local mouthOpen = math.max(lift * 0.9, wv * 0.45)
+    poseHead(HC, {o1, o2}, mouthOpen, lift * 0.07 + wv * 0.03 + air * 0.04, eyeX, eyeY)
+
+    local hatCF = HC * CF(0, 0, 0.05 * SC) * ANG(0.1, 0, 0)
+    local function ht(x, y, z)
+        return hatCF * CF(x * SC, y * SC, z * SC)
+    end
+    cfs[hat.brim] = ht(0, 0.9, 0) * ANG(0, 0, PI / 2)
+    cfs[hat.band] = ht(0, 1.0, 0) * ANG(0, 0, PI / 2)
+    cfs[hat.buckle] = ht(0, 1.0, -0.93)
+    cfs[hat.c1] = ht(0, 1.35, 0)
+    cfs[hat.c2] = ht(0, 1.95, 0.05) * ANG(0.1, 0, 0)
+    cfs[hat.c3] = ht(0, 2.5, 0.12) * ANG(0.2, 0, 0)
+    local tipRests = {}
+    for i = 1, TP_N do
+        tipRests[i] = hatCF * (V3(0, 2.85 + 0.4 * i - 0.02 * i * i, 0.1 * i * i) * SC) + lag * 0.03 * i
+    end
+    tipPts[0] = hatCF * (V3(0, 2.85, 0) * SC)
+    solve(tipPts, tipRests, TP_SP * SC, KF_TIP, dt, fresh)
+    for i = 1, TP_N do
+        between(hat.tip[i], tipPts[i - 1], tipPts[i], hatCF.RightVector)
+    end
+
+    for si, s in ipairs(sides) do
+        local pts = braidPts[si]
+        local base = HC * (V3(s * 0.66, -0.5, 0.62) * SC)
+        local rests = {}
+        for i = 1, BR_N do
+            rests[i] = base + B:VectorToWorldSpace(V3(s * 0.06 * i, -0.34 * i, 0.06 * i + 0.3 * (i / BR_N))) * SC + lag * 0.035 * i
+        end
+        pts[0] = base
+        solve(pts, rests, BR_SP * SC, KF_BR, dt, fresh)
+        local bd = braids[si]
+        for i = 1, BR_N do
+            between(bd.seg[i], pts[i - 1], pts[i], right)
+        end
+        cfs[bd.tie] = CF(pts[BR_N])
+        local dir = pts[BR_N] - pts[BR_N - 1]
+        dir = dir.Magnitude > 1e-4 and dir.Unit or V3(0, -1, 0)
+        between(bd.tuft, pts[BR_N], pts[BR_N] + dir * 0.4 * SC, right)
+    end
+
+    for k = 1, 5 do
+        local cb = cloakBase[k]
+        local pts = cloakPts[k]
+        local base = B * (V3(cb[1], 2.85, cb[2]) * SC)
+        local rests = {}
+        for i = 1, CL_N do
+            rests[i] = base
+                + B:VectorToWorldSpace(V3(cb[1] * 0.12 * i, -CL_SP * i, 0.1 * i)) * SC
+                + lag * 0.05 * i
+                + right * math.sin(t * 1.5 + cb[1] * 2) * 0.03 * i * SC
+        end
+        pts[0] = base
+        solve(pts, rests, CL_SP * SC, KF_CL, dt, fresh)
+        for i = 1, CL_N do
+            between(cloak[k][i], pts[i - 1], pts[i], right)
+        end
+    end
+
+    local orbOn = isCast and p > 0.2 and p < 0.95
+    if orbOn then
+        local g = smooth((p - 0.2) / 0.35)
+        local r = 1.15 * g * SC
+        local opos = cp + V3(0, r + 0.35 * SC, 0)
+        local flying = p > 0.75
+        if flying then
+            local q = (p - 0.75) / 0.2
+            opos = opos + B.LookVector * (q * 14) + V3(0, -q * q * 1.5, 0)
+            r = r * (1 - 0.35 * q)
+            if not burstDone then
+                burstDone = true
+                orbEm:Emit(18)
+            end
+        end
+        orbEm.Rate = flying and 70 or 0
+        parts[orb].Size = V3(math.max(r * 2, 0.06), math.max(r * 2, 0.06), math.max(r * 2, 0.06))
+        parts[core].Size = V3(math.max(r * 1.1, 0.06), math.max(r * 1.1, 0.06), math.max(r * 1.1, 0.06))
+        cfs[orb] = CF(opos)
+        cfs[core] = CF(opos)
+    else
+        if orbWasOn then
+            orbEm.Rate = 0
+            orbEm:Emit(26)
+        end
+        cfs[orb] = HIDE
+        cfs[core] = HIDE
+    end
+    orbWasOn = orbOn
+    light.Brightness = 0.9 + lift * 1.3
+    auraEm.Rate = 7 + 28 * lift
+
+    cfs[trail] = CF(pos + V3(0, 0.3, 0))
+    stepEm.Rate = SPARKLES and (14 * sf) or 0
+
+    Workspace:BulkMoveTo(parts, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+end
+
+-- ═══════════════ arranque / limpieza ═══════════════
+local conns = {}
+local errs = 0
+local Companion = {Model = model}
+
+local function Destroy()
+    for i = #conns, 1, -1 do
+        conns[i]:Disconnect()
+        conns[i] = nil
+    end
+    model:Destroy()
+    if env.RoxyCompanion == Companion then
+        env.RoxyCompanion = nil
+    end
+end
+Companion.Destroy = Destroy
+
+conns[#conns + 1] = Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(attach)
+conns[#conns + 1] = RunService.RenderStepped:Connect(function(dt)
+    local ok, err = pcall(step, dt)
+    if ok then
+        errs = 0
+    else
+        errs += 1
+        if errs == 1 then
+            warn("[Roxy] " .. tostring(err))
+        end
+        if errs >= 30 then
+            Destroy()
+        end
+    end
+end)
+
+env.RoxyCompanion = Companion
