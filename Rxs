@@ -87,7 +87,7 @@ if chibiOk and chibiModelOrError then
         humanoid.PlatformStand = true
         avatar.Parent = Workspace.CurrentCamera or Workspace
 
-        local scale = math.clamp(tonumber(Cfg.Scale) or 0.85, 0.35, 1.5)
+        local scale = math.clamp(tonumber(Cfg.Scale) or 1.25, 0.35, 1.5)
         pcall(function() avatar:ScaleTo(scale) end)
 
         local rootToHandle = root.CFrame:ToObjectSpace(handle.CFrame)
@@ -188,7 +188,7 @@ if chibiLoaded then
     return
 end
 
-local SC = Cfg.Scale or 0.85
+local SC = Cfg.Scale or 1.25
 local OFFSET = Cfg.Offset or Vector3.new(3.4, 0, 3.0)
 local OUTLINE = Cfg.Outline ~= false
 local HOP = Cfg.Hop ~= false
