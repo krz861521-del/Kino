@@ -1,200 +1,808 @@
 --!nonstrict
 --[[
-    ROXY COMPANION v2  ·  compañera chibi estilo anime
-    Solo la ves tú (todo es del lado del cliente). Funciona en executor (getgenv)
-    o como LocalScript.
+    ROXY MIGURDIA COMPANION v3 (Delta Executor & LocalScript)
+    ===========================================================================
+    - Carga el asset UGC "Roxy Migurdia Chibi Pet" (ID: 86866978956131)
+      detectando automáticamente su tipo (Accesorio, Modelo, etc.).
+    - Si es un accesorio, lo monta en un rig ligero compatible, centrado al
+      suelo y escalable sin deformaciones ni desapariciones.
+    - Incluye animaciones fluidas, magia de agua, partículas, emotes al
+      quedarse quieta, salto sincronizado y respaldo procedural completo.
 
-    Config opcional ANTES de ejecutar (todo es opcional):
+    Configuración opcional ANTES de ejecutar:
         getgenv().RoxyConfig = {
-            Scale     = 0.85,
-            Offset    = Vector3.new(3.4, 0, 3.0),
-            Outline   = true,
-            Hop       = true,
-            Sparkles  = true,
-            CastEvery = {7, 12},
-            Skin = Color3.fromRGB(252, 229, 215), Hair = Color3.fromRGB(92, 170, 228),
-            Eye  = Color3.fromRGB(70, 150, 235),  Cloak = Color3.fromRGB(112, 74, 48),
-            Trim = Color3.fromRGB(84, 152, 228),  Hat  = Color3.fromRGB(38, 34, 48),
-            Water = Color3.fromRGB(96, 186, 255),
+            AssetId        = 86866978956131,
+            Scale          = 1.8,                    -- tamaño (ajustable libremente)
+            FollowDistance = 1.1,                    -- distancia mínima antes de seguirte
+            FollowSpeed    = 10,                     -- suavidad/velocidad de seguimiento
+            Offset         = Vector3.new(3.2, 0, 2.8), -- X = derecha, Y = altura, Z = atrás
+            Outline        = true,                   -- contorno estilo anime
+            Hop            = true,                   -- brinca cuando tú brincas
+            Sparkles       = true,                   -- brillitos al caminar
+            MagicEffects   = true,                   -- aura mágica, luz y hechizos de agua
+            CastEvery      = {7, 12},                -- intervalo (seg.) entre emotes
+            ForceProcedural = false,                 -- true para forzar el modelo respaldo
         }
-    Para quitarla:  getgenv().RoxyCompanion.Destroy()
+
+    Controles en tiempo real después de ejecutar:
+        getgenv().RoxyCompanion.SetScale(2.2)
+        getgenv().RoxyCompanion.SetOffset(Vector3.new(3.5, 0, 2.5))
+        getgenv().RoxyCompanion.SetFollowSpeed(12)
+        getgenv().RoxyCompanion.SetFollowDistance(1.5)
+        getgenv().RoxyCompanion.PlayEmote("cast") -- "cast", "twirl", "wave"
+        getgenv().RoxyCompanion.Destroy()
 ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 local HttpService = game:GetService("HttpService")
+local MarketplaceService = game:GetService("MarketplaceService")
 
 local LocalPlayer = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
 
-if env.RoxyCompanion then
+-- Limpieza previa para evitar duplicados al re-ejecutar
+if env.RoxyCompanion and type(env.RoxyCompanion.Destroy) == "function" then
     pcall(env.RoxyCompanion.Destroy)
+end
+for _, container in ipairs({Workspace, Workspace.CurrentCamera}) do
+    if container then
+        for _, child in ipairs(container:GetChildren()) do
+            if child.Name == "RoxyChibiUGC" or child:GetAttribute("IsRoxyCompanion") == true then
+                pcall(function() child:Destroy() end)
+            end
+        end
+    end
 end
 
 local Cfg = env.RoxyConfig or {}
 
--- ═══════════════ MODO ROXY CHIBI (UGC) ═══════════════
-local ROXY_CHIBI_ASSET_ID = 86866978956131
+-- ═══════════════ CONFIGURACIÓN UNIFICADA ═══════════════
+local ROXY_ASSET_ID = tonumber(Cfg.AssetId) or 86866978956131
+local DEFAULT_UGC_SCALE = 1.8
+local DEFAULT_PROC_SCALE = 0.85
 
-local chibiLoaded = false
-local chibiOk, chibiModelOrError = pcall(function()
-    local description = Instance.new("HumanoidDescription")
-    description.HatAccessory = tostring(ROXY_CHIBI_ASSET_ID)
-    description.HeightScale = 1
-    description.WidthScale = 1
-    description.DepthScale = 1
-    description.HeadScale = 1
-    description.BodyTypeScale = 0
-    description.ProportionScale = 0
+local Config = {
+    Scale = tonumber(Cfg.Scale) or DEFAULT_UGC_SCALE,
+    ProceduralScale = tonumber(Cfg.Scale) or DEFAULT_PROC_SCALE,
+    FollowDistance = math.max(tonumber(Cfg.FollowDistance) or 1.1, 0.1),
+    FollowSpeed = math.max(tonumber(Cfg.FollowSpeed) or 10, 1),
+    Offset = typeof(Cfg.Offset) == "Vector3" and Cfg.Offset or Vector3.new(3.2, 0, 2.8),
+    Outline = Cfg.Outline ~= false,
+    Hop = Cfg.Hop ~= false,
+    Sparkles = Cfg.Sparkles ~= false,
+    MagicEffects = Cfg.MagicEffects ~= false,
+    CastMin = (type(Cfg.CastEvery) == "table" and tonumber(Cfg.CastEvery[1])) or 7,
+    CastMax = (type(Cfg.CastEvery) == "table" and tonumber(Cfg.CastEvery[2])) or 12,
+    OutlineColor = typeof(Cfg.OutlineColor) == "Color3" and Cfg.OutlineColor or Color3.fromRGB(34, 26, 62),
+    WaterColor = typeof(Cfg.Water) == "Color3" and Cfg.Water or Color3.fromRGB(96, 186, 255),
+    ForceProcedural = Cfg.ForceProcedural == true,
+}
 
-    local model = Players:CreateHumanoidModelFromDescriptionAsync(
-        description,
-        Enum.HumanoidRigType.R15
-    )
-    description:Destroy()
-    return model
-end)
+-- ═══════════════ UTILIDADES DE CARGA UGC ═══════════════
+local ASSET_TYPE_MAP = {
+    [8]  = { prop = "HatAccessory",       enum = Enum.AccessoryType.Hat },
+    [41] = { prop = "HairAccessory",      enum = Enum.AccessoryType.Hair },
+    [42] = { prop = "FaceAccessory",      enum = Enum.AccessoryType.Face },
+    [43] = { prop = "NeckAccessory",      enum = Enum.AccessoryType.Neck },
+    [44] = { prop = "ShouldersAccessory", enum = Enum.AccessoryType.Shoulder },
+    [45] = { prop = "FrontAccessory",     enum = Enum.AccessoryType.Front },
+    [46] = { prop = "BackAccessory",      enum = Enum.AccessoryType.Back },
+    [47] = { prop = "WaistAccessory",     enum = Enum.AccessoryType.Waist },
+}
 
-if chibiOk and chibiModelOrError then
-    local avatar = chibiModelOrError
-    avatar.Name = "RoxyChibi"
-    local humanoid = avatar:FindFirstChildOfClass("Humanoid")
-    local root = avatar:FindFirstChild("HumanoidRootPart")
-    local accessory = avatar:FindFirstChildWhichIsA("Accessory", true)
-    local handle = accessory and accessory:FindFirstChild("Handle")
+local function inspectAssetType(assetId)
+    local ok, info = pcall(function()
+        if MarketplaceService.GetProductInfoAsync then
+            return MarketplaceService:GetProductInfoAsync(assetId, Enum.InfoType.Asset)
+        end
+        return MarketplaceService:GetProductInfo(assetId, Enum.InfoType.Asset)
+    end)
+    if ok and type(info) == "table" then
+        return info.AssetTypeId, info.Name
+    end
+    return nil, nil
+end
 
-    if humanoid and root and handle then
-        for _, obj in ipairs(avatar:GetDescendants()) do
-            if obj:IsA("BasePart") then
-                local insideAccessory = obj:FindFirstAncestorWhichIsA("Accessory") ~= nil
-                obj.CanCollide = false
-                obj.CanTouch = false
-                obj.CanQuery = false
-                obj.Massless = true
-                if not insideAccessory then
-                    obj.Transparency = 1
+local function sanitizeInstance(rootInst)
+    local removedClasses = {
+        Script = true,
+        LocalScript = true,
+        ModuleScript = true,
+        TouchTransmitter = true,
+    }
+    for _, desc in ipairs(rootInst:GetDescendants()) do
+        if removedClasses[desc.ClassName] or desc.Name == "ThumbnailConfiguration" then
+            desc:Destroy()
+        elseif desc:IsA("BasePart") then
+            desc.CanCollide = false
+            desc.CanTouch = false
+            desc.CanQuery = false
+            desc.Massless = true
+            desc.Anchored = false
+        end
+    end
+    if rootInst:IsA("BasePart") then
+        rootInst.CanCollide = false
+        rootInst.CanTouch = false
+        rootInst.CanQuery = false
+        rootInst.Massless = true
+        rootInst.Anchored = false
+    end
+end
+
+local function collectVisibleParts(rootInst)
+    local list = {}
+    if rootInst:IsA("BasePart") and rootInst.Transparency < 1 then
+        list[#list + 1] = rootInst
+    end
+    for _, desc in ipairs(rootInst:GetDescendants()) do
+        if desc:IsA("BasePart") and desc.Transparency < 1 then
+            list[#list + 1] = desc
+        end
+    end
+    -- Si todas tenían Transparency == 1 por algún motivo, incluir cualquier BasePart
+    if #list == 0 then
+        for _, desc in ipairs(rootInst:GetDescendants()) do
+            if desc:IsA("BasePart") then
+                list[#list + 1] = desc
+            end
+        end
+    end
+    return list
+end
+
+local function computePartsBounds(partsList)
+    local minV = Vector3.new(math.huge, math.huge, math.huge)
+    local maxV = Vector3.new(-math.huge, -math.huge, -math.huge)
+    for _, part in ipairs(partsList) do
+        local cf = part.CFrame
+        local half = part.Size * 0.5
+        for sx = -1, 1, 2 do
+            for sy = -1, 1, 2 do
+                for sz = -1, 1, 2 do
+                    local corner = cf * Vector3.new(half.X * sx, half.Y * sy, half.Z * sz)
+                    minV = Vector3.new(
+                        math.min(minV.X, corner.X),
+                        math.min(minV.Y, corner.Y),
+                        math.min(minV.Z, corner.Z)
+                    )
+                    maxV = Vector3.new(
+                        math.max(maxV.X, corner.X),
+                        math.max(maxV.Y, corner.Y),
+                        math.max(maxV.Z, corner.Z)
+                    )
                 end
-            elseif obj:IsA("Decal") or obj:IsA("Texture") then
-                if obj:FindFirstAncestorWhichIsA("Accessory") == nil then
-                    obj.Transparency = 1
+            end
+        end
+    end
+    if minV.X == math.huge then
+        return Vector3.zero, Vector3.new(1, 2, 1)
+    end
+    local center = (minV + maxV) * 0.5
+    local size = maxV - minV
+    local bottomCenter = Vector3.new(center.X, minV.Y, center.Z)
+    return bottomCenter, size
+end
+
+-- Carga por GetObjects (método principal en Delta Executor)
+local function tryLoadViaGetObjects(assetId)
+    local ok, objects = pcall(function()
+        return game:GetObjects("rbxassetid://" .. tostring(assetId))
+    end)
+    if not ok or type(objects) ~= "table" or #objects == 0 then
+        return nil, "GetObjects no devolvió instancias"
+    end
+
+    local container = Instance.new("Model")
+    container.Name = "RoxyVisual"
+    for _, obj in ipairs(objects) do
+        obj.Parent = container
+    end
+    return container, "GetObjects"
+end
+
+-- Carga por HumanoidDescription (respaldo oficial de Roblox si GetObjects falla)
+local function tryLoadViaHumanoidDescription(assetId, assetTypeId)
+    local ok, rig = pcall(function()
+        local desc = Instance.new("HumanoidDescription")
+        local mapping = assetTypeId and ASSET_TYPE_MAP[assetTypeId]
+        if mapping then
+            desc:SetAccessories({
+                {
+                    AssetId = assetId,
+                    AccessoryType = mapping.enum,
+                },
+            }, true)
+        else
+            -- Si GetProductInfo falló, intenta como Shoulder o Hat
+            desc:SetAccessories({
+                { AssetId = assetId, AccessoryType = Enum.AccessoryType.Shoulder },
+                { AssetId = assetId, AccessoryType = Enum.AccessoryType.Hat },
+            }, true)
+        end
+
+        local model
+        if Players.CreateHumanoidModelFromDescriptionAsync then
+            model = Players:CreateHumanoidModelFromDescriptionAsync(desc, Enum.HumanoidRigType.R15)
+        else
+            model = Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
+        end
+        desc:Destroy()
+        return model
+    end)
+
+    if not ok or not rig then
+        return nil, tostring(rig)
+    end
+
+    local acc = rig:FindFirstChildWhichIsA("Accessory", true)
+    if not acc then
+        rig:Destroy()
+        return nil, "No se encontró Accessory dentro del rig HumanoidDescription"
+    end
+
+    local container = Instance.new("Model")
+    container.Name = "RoxyVisual"
+    acc.Parent = container
+    rig:Destroy()
+    return container, "HumanoidDescription"
+end
+
+-- Monta el visual UGC (Accessory o Model) en un rig ligero animado sin deformarlo
+local function buildAnimatedUGCRoxy(visualContainer)
+    sanitizeInstance(visualContainer)
+
+    local visibleParts = collectVisibleParts(visualContainer)
+    if #visibleParts == 0 then
+        visualContainer:Destroy()
+        return nil
+    end
+
+    -- Elimina welds/attachments externos que puedan jalar el Handle hacia coordenadas viejas
+    for _, desc in ipairs(visualContainer:GetDescendants()) do
+        if desc:IsA("Weld") or desc:IsA("WeldConstraint") or desc:IsA("Motor6D") or desc:IsA("Snap") then
+            desc:Destroy()
+        end
+    end
+
+    local bottomCenter, rawSize = computePartsBounds(visibleParts)
+
+    local avatar = Instance.new("Model")
+    avatar.Name = "RoxyChibiUGC"
+    avatar:SetAttribute("IsRoxyCompanion", true)
+
+    local root = Instance.new("Part")
+    root.Name = "HumanoidRootPart"
+    root.Size = Vector3.new(0.6, 0.6, 0.6)
+    root.Transparency = 1
+    root.Anchored = true
+    root.CanCollide = false
+    root.CanTouch = false
+    root.CanQuery = false
+    root.Massless = true
+    root.CFrame = CFrame.new(0, 0, 0)
+    root.Parent = avatar
+
+    local bodyAnchor = Instance.new("Part")
+    bodyAnchor.Name = "AnimPivot"
+    bodyAnchor.Size = Vector3.new(0.4, 0.4, 0.4)
+    bodyAnchor.Transparency = 1
+    bodyAnchor.Anchored = false
+    bodyAnchor.CanCollide = false
+    bodyAnchor.CanTouch = false
+    bodyAnchor.CanQuery = false
+    bodyAnchor.Massless = true
+    bodyAnchor.CFrame = CFrame.new(0, 0, 0)
+    bodyAnchor.Parent = avatar
+
+    local animMotor = Instance.new("Motor6D")
+    animMotor.Name = "AnimMotor"
+    animMotor.Part0 = root
+    animMotor.Part1 = bodyAnchor
+    animMotor.C0 = CFrame.new()
+    animMotor.C1 = CFrame.new()
+    animMotor.Parent = root
+
+    -- Centra la base del modelo UGC exactamente en (0, 0, 0) respecto a bodyAnchor
+    local shift = CFrame.new(-bottomCenter)
+    for _, part in ipairs(visibleParts) do
+        part.CFrame = shift * part.CFrame
+        local weld = Instance.new("WeldConstraint")
+        weld.Part0 = bodyAnchor
+        weld.Part1 = part
+        weld.Parent = part
+    end
+
+    -- Asegura que cualquier BasePart oculta también quede soldada
+    for _, desc in ipairs(visualContainer:GetDescendants()) do
+        if desc:IsA("BasePart") and not desc:FindFirstChildOfClass("WeldConstraint") then
+            desc.CFrame = shift * desc.CFrame
+            local weld = Instance.new("WeldConstraint")
+            weld.Part0 = bodyAnchor
+            weld.Part1 = desc
+            weld.Parent = desc
+        end
+    end
+
+    visualContainer.Parent = avatar
+    avatar.PrimaryPart = root
+
+    return {
+        Model = avatar,
+        Root = root,
+        BodyAnchor = bodyAnchor,
+        AnimMotor = animMotor,
+        Visual = visualContainer,
+        BaseSize = rawSize,
+    }
+end
+
+-- ═══════════════ INTENTO DE CARGA DEL UGC ═══════════════
+local ugcRig = nil
+if not Config.ForceProcedural then
+    local assetTypeId, assetName = inspectAssetType(ROXY_ASSET_ID)
+    local visual, loadSource = tryLoadViaGetObjects(ROXY_ASSET_ID)
+    if not visual then
+        visual, loadSource = tryLoadViaHumanoidDescription(ROXY_ASSET_ID, assetTypeId)
+    end
+
+    if visual then
+        ugcRig = buildAnimatedUGCRoxy(visual)
+        if not ugcRig then
+            warn("[Roxy Chibi] El asset cargado no contenía partes visibles. Usando respaldo procedural.")
+        end
+    else
+        warn("[Roxy Chibi] No se pudo cargar el UGC (" .. tostring(loadSource) .. "). Usando respaldo procedural.")
+    end
+end
+
+-- ═══════════════ MODO UGC MEJORADO (CON ANIMACIONES, MAGIA Y EMOTES) ═══════════════
+if ugcRig then
+    local avatar = ugcRig.Model
+    local root = ugcRig.Root
+    local animMotor = ugcRig.AnimMotor
+    local visual = ugcRig.Visual
+    local baseHeight = math.max(ugcRig.BaseSize.Y, 1.2)
+
+    local function applyScale(newScale)
+        Config.Scale = math.clamp(tonumber(newScale) or DEFAULT_UGC_SCALE, 0.3, 6.0)
+        pcall(function()
+            avatar:ScaleTo(Config.Scale)
+        end)
+    end
+
+    avatar.Parent = Workspace.CurrentCamera or Workspace
+    applyScale(Config.Scale)
+    -- Contorno estilo anime
+    local highlight = nil
+    if Config.Outline then
+        highlight = Instance.new("Highlight")
+        highlight.Adornee = visual
+        highlight.FillTransparency = 1
+        highlight.OutlineColor = Config.OutlineColor
+        highlight.OutlineTransparency = 0
+        highlight.DepthMode = Enum.HighlightDepthMode.Occluded
+        highlight.Parent = avatar
+    end
+
+    -- Partículas y magia de agua
+    local fxFolder = Instance.new("Folder")
+    fxFolder.Name = "RoxyFX"
+    fxFolder.Parent = avatar
+
+    local function makeFXPart(size, color, material, transparency)
+        local p = Instance.new("Part")
+        p.Anchored = true
+        p.CanCollide = false
+        p.CanTouch = false
+        p.CanQuery = false
+        p.Massless = true
+        p.Shape = Enum.PartType.Ball
+        p.Size = size
+        p.Color = color
+        p.Material = material or Enum.Material.SmoothPlastic
+        p.Transparency = transparency or 0
+        p.CastShadow = false
+        p.Parent = fxFolder
+        return p
+    end
+
+    local trailPart = makeFXPart(Vector3.new(0.4, 0.4, 0.4), Config.WaterColor, Enum.Material.SmoothPlastic, 1)
+    local orbPart = makeFXPart(Vector3.new(0.5, 0.5, 0.5), Config.WaterColor, Enum.Material.Glass, 0.35)
+    orbPart.Reflectance = 0.15
+    local orbCore = makeFXPart(Vector3.new(0.25, 0.25, 0.25), Color3.fromRGB(215, 245, 255), Enum.Material.Neon, 0.45)
+
+    local auraPart = makeFXPart(Vector3.new(0.3, 0.3, 0.3), Config.WaterColor, Enum.Material.Neon, 1)
+
+    local auraEm = Instance.new("ParticleEmitter")
+    auraEm.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+    auraEm.Color = ColorSequence.new(Color3.new(1, 1, 1), Config.WaterColor)
+    auraEm.LightEmission = 1
+    auraEm.Size = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.22),
+        NumberSequenceKeypoint.new(1, 0),
+    })
+    auraEm.Lifetime = NumberRange.new(0.9, 1.6)
+    auraEm.Speed = NumberRange.new(0.5, 1.4)
+    auraEm.SpreadAngle = Vector2.new(180, 180)
+    auraEm.Acceleration = Vector3.new(0, 0.9, 0)
+    auraEm.Rate = Config.MagicEffects and 6 or 0
+    auraEm.Parent = auraPart
+
+    local pointLight = Instance.new("PointLight")
+    pointLight.Color = Config.WaterColor
+    pointLight.Range = 10
+    pointLight.Brightness = Config.MagicEffects and 0.85 or 0
+    pointLight.Parent = auraPart
+
+    local stepEm = Instance.new("ParticleEmitter")
+    stepEm.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+    stepEm.Color = ColorSequence.new(Color3.new(1, 1, 1), Config.WaterColor)
+    stepEm.LightEmission = 1
+    stepEm.Size = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.26),
+        NumberSequenceKeypoint.new(1, 0),
+    })
+    stepEm.Lifetime = NumberRange.new(0.45, 0.85)
+    stepEm.Speed = NumberRange.new(0.4, 1.2)
+    stepEm.SpreadAngle = Vector2.new(180, 180)
+    stepEm.Acceleration = Vector3.new(0, 1.5, 0)
+    stepEm.Rate = 0
+    stepEm.Parent = trailPart
+
+    local orbEm = Instance.new("ParticleEmitter")
+    orbEm.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+    orbEm.Color = ColorSequence.new(Color3.fromRGB(220, 245, 255), Config.WaterColor)
+    orbEm.LightEmission = 0.9
+    orbEm.Size = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.35),
+        NumberSequenceKeypoint.new(1, 0),
+    })
+    orbEm.Lifetime = NumberRange.new(0.45, 0.9)
+    orbEm.Speed = NumberRange.new(3, 7)
+    orbEm.SpreadAngle = Vector2.new(180, 180)
+    orbEm.Drag = 1.5
+    orbEm.Rate = 0
+    orbEm.Parent = orbPart
+
+    -- Raycast reutilizable (sin crear objetos por frame)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.RespectCanCollide = true
+    rayParams.IgnoreWater = true
+
+    local function refreshRaycastFilter()
+        local ignoreList = {avatar}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then
+                ignoreList[#ignoreList + 1] = plr.Character
+            end
+        end
+        rayParams.FilterDescendantsInstances = ignoreList
+    end
+
+    local function getGroundY(x, z, fromY)
+        local result = Workspace:Raycast(Vector3.new(x, fromY, z), Vector3.new(0, -65, 0), rayParams)
+        return result and result.Position.Y or nil
+    end
+
+    local function angDiff(a, b)
+        return ((a - b + math.pi) % (2 * math.pi)) - math.pi
+    end
+
+    local function smoothStep(x)
+        x = math.clamp(x, 0, 1)
+        return x * x * (3 - 2 * x)
+    end
+
+    -- Estado de movimiento y animación
+    local HIDE_CF = CFrame.new(0, -5000, 0)
+    local t = 0
+    local phase = 0
+    local pos = nil
+    local vel = Vector3.zero
+    local yaw = 0
+    local anchorYaw = 0
+    local hopY, hopV, wasJumping = 0, 0, false
+    local emote, emoteStart, emoteDur, nextEmote = nil, 0, 3, 5
+    local burstDone, orbWasOn = false, false
+    local lastChar, lastFilterTime = nil, -10
+
+    local destroyed = false
+    local connections = {}
+
+    local function triggerEmote(name)
+        if name ~= "cast" and name ~= "twirl" and name ~= "wave" then
+            name = "cast"
+        end
+        emote = name
+        emoteStart = t
+        emoteDur = (name == "cast" and 3.0) or (name == "twirl" and 1.6) or 2.2
+        burstDone = false
+    end
+
+    local function stepUGC(dt)
+        dt = math.min(dt, 0.05)
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp or not avatar.Parent then
+            return
+        end
+
+        t += dt
+        if char ~= lastChar or (t - lastFilterTime) > 3 then
+            lastChar = char
+            lastFilterTime = t
+            refreshRaycastFilter()
+        end
+
+        local hp = hrp.Position
+        local look = hrp.CFrame.LookVector
+        local hy0 = math.atan2(-look.X, -look.Z)
+        local feetY = hp.Y - 3
+
+        if not pos then
+            anchorYaw = hy0
+            yaw = hy0
+            local tp0 = hp + CFrame.Angles(0, anchorYaw, 0) * Config.Offset
+            pos = Vector3.new(tp0.X, getGroundY(tp0.X, tp0.Z, hp.Y + 4) or feetY, tp0.Z)
+        end
+
+        -- Posición objetivo suave relativa al jugador
+        anchorYaw += angDiff(hy0, anchorYaw) * (1 - math.exp(-dt * 2.5))
+        local targetPos = hp + CFrame.Angles(0, anchorYaw, 0) * Config.Offset
+        local flatVec = Vector3.new(targetPos.X - hp.X, 0, targetPos.Z - hp.Z)
+        if flatVec.Magnitude > 0.5 then
+            local wallHit = Workspace:Raycast(hp, flatVec, rayParams)
+            if wallHit then
+                targetPos = hp + flatVec.Unit * math.max(wallHit.Distance - 1.5, 1.1)
+            end
+        end
+
+        local toTarget = Vector3.new(targetPos.X - pos.X, 0, targetPos.Z - pos.Z)
+        local dist = toTarget.Magnitude
+
+        -- Recuperación automática si el jugador se teletransporta o cae lejos
+        if dist > 55 or math.abs(feetY - pos.Y) > 40 then
+            pos = Vector3.new(targetPos.X, getGroundY(targetPos.X, targetPos.Z, hp.Y + 4) or feetY, targetPos.Z)
+            vel = Vector3.zero
+            toTarget = Vector3.zero
+            dist = 0
+        end
+
+        -- Seguimiento suave con zona muerta (FollowDistance)
+        local playerVel = hrp.AssemblyLinearVelocity
+        local playerSpeed = Vector3.new(playerVel.X, 0, playerVel.Z).Magnitude
+        local maxSpeed = math.max(Config.FollowSpeed * 1.4, playerSpeed * 1.25 + 6)
+        local desiredVel = Vector3.zero
+        if dist > Config.FollowDistance then
+            local factor = math.min(maxSpeed, (dist - Config.FollowDistance * 0.5) * (Config.FollowSpeed * 0.35))
+            desiredVel = toTarget.Unit * factor
+        end
+
+        vel = vel:Lerp(desiredVel, 1 - math.exp(-dt * 7.5))
+        local speed = vel.Magnitude
+        local nextPos = pos + vel * dt
+
+        local groundY = getGroundY(nextPos.X, nextPos.Z, math.max(pos.Y + 4, hp.Y + 2))
+        local targetY = (groundY or feetY) + Config.Offset.Y
+        nextPos = Vector3.new(
+            nextPos.X,
+            pos.Y + (targetY - pos.Y) * (1 - math.exp(-dt * 16)),
+            nextPos.Z
+        )
+        pos = nextPos
+
+        -- Rotación suave hacia donde camina o hacia el jugador al detenerse
+        local moving = speed > 1.0
+        local toPlayer = Vector3.new(hp.X - pos.X, 0, hp.Z - pos.Z)
+        local faceDir = moving and Vector3.new(vel.X, 0, vel.Z) or toPlayer
+        if faceDir.Magnitude > 0.05 then
+            local desiredYaw = math.atan2(-faceDir.X, -faceDir.Z)
+            yaw += angDiff(desiredYaw, yaw) * (1 - math.exp(-dt * (moving and 9 or 4.5)))
+        end
+
+        local speedFactor = math.clamp(speed / 10, 0, 1)
+        phase = (phase + dt * speed * 0.85) % (2 * math.pi)
+
+        -- Brinquito sincronizado cuando el jugador salta
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local jumping = hum ~= nil and hum:GetState() == Enum.HumanoidStateType.Jumping
+        if Config.Hop and jumping and not wasJumping and hopY <= 0 then
+            hopV = 14.5
+        end
+        wasJumping = jumping
+        if hopV ~= 0 or hopY > 0 then
+            hopV -= 68 * dt
+            hopY += hopV * dt
+            if hopY <= 0 then
+                hopY, hopV = 0, 0
+            end
+        end
+
+        -- Emotes automáticos al quedarse quieta
+        if not emote and t >= nextEmote and speed < 3.5 then
+            local r = math.random()
+            if r < 0.55 then
+                triggerEmote("cast")
+            elseif r < 0.8 then
+                triggerEmote("twirl")
+            else
+                triggerEmote("wave")
+            end
+        end
+
+        local p = 0
+        if emote then
+            p = (t - emoteStart) / emoteDur
+            if p >= 1 or speed > 5.5 then
+                emote = nil
+                nextEmote = t + Config.CastMin + math.random() * math.max(Config.CastMax - Config.CastMin, 0)
+                p = 0
+            end
+        end
+
+        local isCast = emote == "cast"
+        local isTwirl = emote == "twirl"
+        local isWave = emote == "wave"
+
+        -- Animaciones procedurales sobre el modelo UGC (sin deformar el mesh)
+        local walkBounce = math.abs(math.sin(phase)) * 0.28 * speedFactor * Config.Scale
+        local walkWaddle = math.sin(phase) * 0.08 * speedFactor
+        local walkLean = -0.10 * speedFactor
+
+        local idleBreath = (1 - speedFactor) * math.sin(t * 2.1) * 0.04 * Config.Scale
+        local idleTilt = (1 - speedFactor) * math.sin(t * 1.1) * 0.05
+
+        local emoteLift = 0
+        local emoteYaw = 0
+        local emoteRoll = 0
+        local emotePitch = 0
+
+        if isCast then
+            local envCurve = math.min(smoothStep(p / 0.2), smoothStep((1 - p) / 0.15))
+            emoteLift = envCurve * 0.55 * Config.Scale
+            emotePitch = -envCurve * 0.08
+        elseif isTwirl then
+            local envCurve = math.min(smoothStep(p / 0.15), smoothStep((1 - p) / 0.15))
+            emoteLift = math.sin(p * math.pi) * 0.75 * Config.Scale
+            emoteYaw = smoothStep(p) * (2 * math.pi)
+            emoteRoll = envCurve * 0.08
+        elseif isWave then
+            local envCurve = math.min(smoothStep(p / 0.15), smoothStep((1 - p) / 0.15))
+            emoteLift = math.abs(math.sin(p * math.pi * 2)) * 0.22 * Config.Scale
+            emoteRoll = math.sin(t * 8) * 0.14 * envCurve
+        end
+
+        local baseCF = CFrame.new(pos + Vector3.new(0, hopY, 0)) * CFrame.Angles(0, yaw, 0)
+        avatar:PivotTo(baseCF)
+
+        animMotor.C0 = CFrame.new(0, walkBounce + idleBreath + emoteLift, 0)
+            * CFrame.Angles(walkLean + emotePitch, emoteYaw, walkWaddle + idleTilt + emoteRoll)
+
+        -- Efectos de magia y partículas
+        local scaledHeight = baseHeight * Config.Scale
+        local headWorldPos = (baseCF * animMotor.C0).Position + Vector3.new(0, scaledHeight * 0.85, 0)
+        auraPart.CFrame = CFrame.new(headWorldPos)
+        trailPart.CFrame = CFrame.new(pos + Vector3.new(0, 0.25, 0))
+
+        stepEm.Rate = (Config.Sparkles and (14 * speedFactor)) or 0
+
+        local castIntensity = isCast and math.min(smoothStep(p / 0.2), smoothStep((1 - p) / 0.15)) or 0
+        if Config.MagicEffects then
+            pointLight.Brightness = 0.85 + castIntensity * 1.4
+            auraEm.Rate = 6 + castIntensity * 26
+        else
+            pointLight.Brightness = 0
+            auraEm.Rate = 0
+        end
+
+        local orbOn = Config.MagicEffects and isCast and p > 0.2 and p < 0.95
+        if orbOn then
+            local grow = smoothStep((p - 0.2) / 0.35)
+            local radius = 0.75 * grow * Config.Scale
+            local forward = baseCF.LookVector
+            local orbPos = (baseCF * animMotor.C0).Position
+                + Vector3.new(0, scaledHeight * 0.95 + radius * 0.4, 0)
+                + forward * (0.9 * Config.Scale)
+
+            local flying = p > 0.75
+            if flying then
+                local q = (p - 0.75) / 0.2
+                orbPos = orbPos + forward * (q * 14) + Vector3.new(0, -q * q * 1.4, 0)
+                radius = radius * (1 - 0.35 * q)
+                if not burstDone then
+                    burstDone = true
+                    orbEm:Emit(20)
                 end
             end
+
+            orbEm.Rate = flying and 65 or 0
+            orbPart.Size = Vector3.new(math.max(radius * 2, 0.08), math.max(radius * 2, 0.08), math.max(radius * 2, 0.08))
+            orbCore.Size = Vector3.new(math.max(radius * 1.1, 0.08), math.max(radius * 1.1, 0.08), math.max(radius * 1.1, 0.08))
+            orbPart.CFrame = CFrame.new(orbPos)
+            orbCore.CFrame = CFrame.new(orbPos)
+        else
+            if orbWasOn then
+                orbEm.Rate = 0
+                orbEm:Emit(26)
+            end
+            orbPart.CFrame = HIDE_CF
+            orbCore.CFrame = HIDE_CF
         end
+        orbWasOn = orbOn
+    end
 
-        humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-        humanoid.AutoRotate = false
-        humanoid.PlatformStand = true
-        avatar.Parent = Workspace.CurrentCamera or Workspace
-
-        local scale = math.clamp(tonumber(Cfg.Scale) or 1.25, 0.35, 1.5)
-        pcall(function() avatar:ScaleTo(scale) end)
-
-        local rootToHandle = root.CFrame:ToObjectSpace(handle.CFrame)
-        local pivotToRoot = avatar:GetPivot():ToObjectSpace(root.CFrame)
-        local offset = Cfg.Offset or Vector3.new(3.4, 0, 3.0)
-        local followSpeed = tonumber(Cfg.FollowSpeed) or 12
-        local currentPivot
-        local destroyed = false
-        local connections = {}
-
-        local companion = {Model = avatar}
-        local function cleanup()
-            if destroyed then return end
-            destroyed = true
-            for _, connection in ipairs(connections) do
-                pcall(function() connection:Disconnect() end)
+    local companion = {
+        Model = avatar,
+        GetMode = function() return "UGC" end,
+        SetScale = applyScale,
+        SetOffset = function(v)
+            if typeof(v) == "Vector3" then
+                Config.Offset = v
             end
-            pcall(function() avatar:Destroy() end)
-            if env.RoxyCompanion == companion then
-                env.RoxyCompanion = nil
+        end,
+        SetFollowSpeed = function(s)
+            if tonumber(s) then
+                Config.FollowSpeed = math.max(tonumber(s), 1)
             end
+        end,
+        SetFollowDistance = function(d)
+            if tonumber(d) then
+                Config.FollowDistance = math.max(tonumber(d), 0.1)
+            end
+        end,
+        PlayEmote = triggerEmote,
+    }
+
+    local function cleanup()
+        if destroyed then return end
+        destroyed = true
+        for _, conn in ipairs(connections) do
+            pcall(function() conn:Disconnect() end)
         end
-        companion.Destroy = cleanup
-        env.RoxyCompanion = companion
-
-        local function update(dt)
-            local character = LocalPlayer.Character
-            local playerRoot = character and character:FindFirstChild("HumanoidRootPart")
-            if not playerRoot or not avatar.Parent then return end
-
-            local look = playerRoot.CFrame.LookVector
-            local flatLook = Vector3.new(look.X, 0, look.Z)
-            if flatLook.Magnitude < 0.001 then
-                flatLook = Vector3.new(0, 0, -1)
-            else
-                flatLook = flatLook.Unit
-            end
-
-            local target = playerRoot.CFrame * CFrame.new(offset.X, offset.Y, offset.Z)
-            local targetPosition = target.Position
-
-            local rayParams = RaycastParams.new()
-            rayParams.FilterType = Enum.RaycastFilterType.Exclude
-            rayParams.FilterDescendantsInstances = {avatar, character}
-            local hit = Workspace:Raycast(
-                targetPosition + Vector3.new(0, 5, 0),
-                Vector3.new(0, -40, 0),
-                rayParams
-            )
-
-            local halfHeight = math.max(handle.Size.Y * 0.5, 0.25)
-            if hit then
-                targetPosition = Vector3.new(targetPosition.X, hit.Position.Y + halfHeight, targetPosition.Z)
-            end
-
-            local horizontal = Vector3.new(
-                targetPosition.X - root.Position.X,
-                0,
-                targetPosition.Z - root.Position.Z
-            )
-            local faceDirection = horizontal.Magnitude > 0.15 and horizontal.Unit or -flatLook
-            local handleGoal = CFrame.lookAt(targetPosition, targetPosition + faceDirection)
-            local rootGoal = handleGoal * rootToHandle:Inverse()
-            local pivotGoal = rootGoal * pivotToRoot:Inverse()
-
-            if not currentPivot then
-                currentPivot = pivotGoal
-            else
-                local alpha = 1 - math.exp(-math.max(followSpeed, 1) * math.min(dt, 0.05))
-                currentPivot = currentPivot:Lerp(pivotGoal, alpha)
-            end
-            avatar:PivotTo(currentPivot)
+        pcall(function() avatar:Destroy() end)
+        if env.RoxyCompanion == companion then
+            env.RoxyCompanion = nil
         end
+    end
+    companion.Destroy = cleanup
+    env.RoxyCompanion = companion
 
-        connections[#connections + 1] = RunService.RenderStepped:Connect(function(dt)
-            local success, err = pcall(update, dt)
-            if not success then
-                warn("[Roxy Chibi] " .. tostring(err))
+    local errCount = 0
+    connections[#connections + 1] = RunService.RenderStepped:Connect(function(dt)
+        local ok, err = pcall(stepUGC, dt)
+        if ok then
+            errCount = 0
+        else
+            errCount += 1
+            if errCount == 1 then
+                warn("[Roxy Chibi UGC] " .. tostring(err))
+            end
+            if errCount >= 30 then
                 cleanup()
             end
-        end)
-        connections[#connections + 1] = Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-            if avatar.Parent then
-                avatar.Parent = Workspace.CurrentCamera or Workspace
-            end
-        end)
+        end
+    end)
 
-        chibiLoaded = true
-    else
-        warn("[Roxy Chibi] No se pudo encontrar el accesorio chibi dentro del rig. Se usará el modelo procedural.")
-        avatar:Destroy()
-    end
-else
-    warn("[Roxy Chibi] Roblox no pudo cargar el accesorio UGC " .. tostring(ROXY_CHIBI_ASSET_ID) .. ": " .. tostring(chibiModelOrError))
-end
+    connections[#connections + 1] = Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+        if avatar.Parent then
+            avatar.Parent = Workspace.CurrentCamera or Workspace
+        end
+    end)
 
-if chibiLoaded then
     return
 end
-
-local SC = Cfg.Scale or 1.25
-local OFFSET = Cfg.Offset or Vector3.new(3.4, 0, 3.0)
-local OUTLINE = Cfg.Outline ~= false
-local HOP = Cfg.Hop ~= false
-local SPARKLES = Cfg.Sparkles ~= false
-local CAST_MIN = (Cfg.CastEvery and Cfg.CastEvery[1]) or 7
-local CAST_MAX = (Cfg.CastEvery and Cfg.CastEvery[2]) or 12
+-- ═══════════════ MODO RESPALDO PROCEDURAL (SI EL UGC NO ESTÁ DISPONIBLE) ═══════════════
+local SC = Config.ProceduralScale
+local OFFSET = Config.Offset
+local OUTLINE = Config.Outline
+local HOP = Config.Hop
+local SPARKLES = Config.Sparkles
+local CAST_MIN = Config.CastMin
+local CAST_MAX = Config.CastMax
 
 local COL = {
     Skin = Cfg.Skin or Color3.fromRGB(252, 229, 215),
@@ -215,12 +823,12 @@ local COL = {
     Hat = Cfg.Hat or Color3.fromRGB(38, 34, 48),
     Wood = Color3.fromRGB(128, 86, 52),
     Gold = Color3.fromRGB(226, 184, 92),
-    Water = Cfg.Water or Color3.fromRGB(96, 186, 255),
+    Water = Config.WaterColor,
     Blush = Color3.fromRGB(255, 140, 156),
     Lip = Color3.fromRGB(206, 104, 116),
     Mouth = Color3.fromRGB(150, 56, 78),
     White = Color3.fromRGB(255, 255, 255),
-    Outline = Cfg.OutlineColor or Color3.fromRGB(34, 26, 62),
+    Outline = Config.OutlineColor,
 }
 
 local V3, CF, ANG, PI = Vector3.new, CFrame.new, CFrame.Angles, math.pi
@@ -229,9 +837,9 @@ local HIDE = CF(0, -5000, 0)
 local K2 = SC * 2
 local sides = {1, -1}
 
--- ═══════════════ modelo ═══════════════
 local model = Instance.new("Model")
 model.Name = HttpService:GenerateGUID(false)
+model:SetAttribute("IsRoxyCompanion", true)
 local body = Instance.new("Model")
 body.Name = "B"
 body.Parent = model
@@ -240,6 +848,7 @@ fx.Name = "F"
 fx.Parent = model
 
 local parts, cfs, count = {}, {}, 0
+
 local function mk(size, color, material, kind, trans, parent)
     local p = Instance.new("Part")
     p.Anchored = true
@@ -290,12 +899,8 @@ local function solve(pts, rests, sp, kf, dt, fresh)
         local r = rests[i]
         local p = fresh and r or pts[i]:Lerp(r, 1 - math.exp(-dt * kf[i]))
         local d = p - pts[i - 1]
-        if d.Magnitude < 1e-4 then
-            d = r - pts[i - 1]
-        end
-        if d.Magnitude < 1e-4 then
-            d = V3(0, -1, 0)
-        end
+        if d.Magnitude < 1e-4 then d = r - pts[i - 1] end
+        if d.Magnitude < 1e-4 then d = V3(0, -1, 0) end
         pts[i] = pts[i - 1] + d.Unit * sp
     end
 end
@@ -311,7 +916,7 @@ local function ik(S, Tg, l1, l2, pole)
     return S + dir * a + pv * h
 end
 
--- ═══════════════ cuerpo ═══════════════
+-- Cuerpo
 local legs = {}
 for _, s in ipairs(sides) do
     local l = {side = s}
@@ -345,9 +950,8 @@ for si = 1, 2 do
     arms[si] = a
 end
 
--- ═══════════════ cabeza ═══════════════
+-- Cabeza
 local HA, HB, HZ = 0.925, 0.86, 0.89
-
 local function surf(x, y, lift)
     local zz = -HZ * math.sqrt(math.max(1 - (x / HA) ^ 2 - (y / HB) ^ 2, 0.02))
     local n = V3(x / (HA * HA), y / (HB * HB), zz / (HZ * HZ)).Unit
@@ -426,6 +1030,8 @@ end
 FACE.mouthO = surf(0, -0.54, 0.01)
 hd.mO = mk(V3(0.16, 0.08, 0.07), COL.Mouth)
 local eyeO = {-1, -1}
+
+-- Sombrero
 local hat = {tip = {}}
 hat.brim = mk(V3(0.1, 2.9, 2.9), COL.Hat, nil, "C")
 hat.band = mk(V3(0.14, 1.82, 1.82), COL.Blue, nil, "C")
@@ -440,11 +1046,10 @@ for i = 1, TP_N do
     hat.tip[i] = mk(V3(tipW[i], tipW[i], TP_SP * 1.9), COL.Hat)
 end
 
+-- Trenzas
 local BR_N, BR_SP = 6, 0.34
 local KF_BR = {}
-for i = 1, BR_N do
-    KF_BR[i] = 9 - i * 0.7
-end
+for i = 1, BR_N do KF_BR[i] = 9 - i * 0.7 end
 local braids = {}
 for si = 1, 2 do
     local b = {seg = {}}
@@ -457,11 +1062,10 @@ for si = 1, 2 do
     braids[si] = b
 end
 
+-- Capa
 local CL_N, CL_SP = 3, 0.62
 local KF_CL = {}
-for i = 1, CL_N do
-    KF_CL[i] = 8 - i * 0.8
-end
+for i = 1, CL_N do KF_CL[i] = 8 - i * 0.8 end
 local cloakBase = {{-0.95, 0.15}, {-0.5, 0.45}, {0, 0.55}, {0.5, 0.45}, {0.95, 0.15}}
 local cloak = {}
 for k = 1, 5 do
@@ -471,6 +1075,7 @@ for k = 1, 5 do
     end
 end
 
+-- Bastón y magia
 local stf = {}
 stf.shaft = mk(V3(4.3, 0.15, 0.15), COL.Wood, nil, "C")
 stf.ring = mk(V3(0.08, 0.62, 0.62), COL.Gold, nil, "C")
@@ -492,13 +1097,13 @@ auraEm.Lifetime = NumberRange.new(1.1, 1.8)
 auraEm.Speed = NumberRange.new(0.4 * K2, 1.2 * K2)
 auraEm.SpreadAngle = Vector2.new(180, 180)
 auraEm.Acceleration = V3(0, 0.6, 0)
-auraEm.Rate = 7
+auraEm.Rate = Config.MagicEffects and 7 or 0
 auraEm.Parent = gemPart
 
 local light = Instance.new("PointLight")
 light.Color = COL.Water
 light.Range = 10
-light.Brightness = 0.9
+light.Brightness = Config.MagicEffects and 0.9 or 0
 light.Parent = gemPart
 
 local orbEm = Instance.new("ParticleEmitter")
@@ -625,13 +1230,19 @@ local hopY, hopV, wasJump = 0, 0, false
 local eyeX, eyeY, eyeTX, eyeTY, nextGlance = 0, 0, 0, 0, 2
 local roll = 0
 
+local function triggerProcEmote(name)
+    emote = (name == "wave") and "wave" or "cast"
+    emoteStart = t
+    emoteDur = emote == "cast" and 3.0 or 2.4
+    burstDone = false
+end
+
 local function step(dt)
     dt = math.min(dt, 0.05)
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then
-        return
-    end
+    if not hrp then return end
+
     t += dt
     if char ~= rcChar or t - filterT > 3 then
         rcChar = char
@@ -671,13 +1282,13 @@ local function step(dt)
 
     local pv = hrp.AssemblyLinearVelocity
     local pspd = V3(pv.X, 0, pv.Z).Magnitude
-    local maxSp = math.max(14, pspd * 1.2 + 6)
-    local desired = dist > 0.9 and to.Unit * math.min(maxSp, dist * 3.2) or Vector3.zero
+    local maxSp = math.max(Config.FollowSpeed * 1.4, pspd * 1.2 + 6)
+    local desired = dist > Config.FollowDistance and to.Unit * math.min(maxSp, dist * (Config.FollowSpeed * 0.32)) or Vector3.zero
     vel = vel:Lerp(desired, 1 - math.exp(-dt * 7))
     local sp = vel.Magnitude
     local np = pos + vel * dt
     local gy = groundAt(np.X, np.Z, math.max(pos.Y + 3.5, hp.Y))
-    np = V3(np.X, pos.Y + ((gy or feetY) - pos.Y) * (1 - math.exp(-dt * 16)), np.Z)
+    np = V3(np.X, pos.Y + ((gy or feetY) + OFFSET.Y - pos.Y) * (1 - math.exp(-dt * 16)), np.Z)
     pos = np
 
     local moving = sp > 1.2
@@ -699,17 +1310,12 @@ local function step(dt)
     if hopV ~= 0 or hopY > 0 then
         hopV -= 70 * dt
         hopY += hopV * dt
-        if hopY <= 0 then
-            hopY, hopV = 0, 0
-        end
+        if hopY <= 0 then hopY, hopV = 0, 0 end
     end
     local air = math.clamp(hopY / 1.0, 0, 1)
 
     if not emote and t >= nextEmote and sp < 4 then
-        emote = math.random() < 0.65 and "cast" or "wave"
-        emoteStart = t
-        emoteDur = emote == "cast" and 3.0 or 2.4
-        burstDone = false
+        triggerProcEmote(math.random() < 0.65 and "cast" or "wave")
     end
     local p = 0
     if emote then
@@ -769,7 +1375,7 @@ local function step(dt)
     between(arms[1].lo, ER, WR, right)
     cfs[arms[1].hd] = CF(WR)
     local fr = (WR - ER)
-    fr = (fr.Magnitude > 1e-4 and fr.Unit or V3(0, -1, 0))
+    fr = fr.Magnitude > 1e-4 and fr.Unit or V3(0, -1, 0)
     between(arms[1].cuff, WR - fr * 0.22 * SC, WR - fr * 0.02 * SC, right)
 
     local SL = B * (V3(-0.86, 2.8, 0) * SC)
@@ -884,7 +1490,7 @@ local function step(dt)
         end
     end
 
-    local orbOn = isCast and p > 0.2 and p < 0.95
+    local orbOn = Config.MagicEffects and isCast and p > 0.2 and p < 0.95
     if orbOn then
         local g = smooth((p - 0.2) / 0.35)
         local r = 1.15 * g * SC
@@ -913,8 +1519,13 @@ local function step(dt)
         cfs[core] = HIDE
     end
     orbWasOn = orbOn
-    light.Brightness = 0.9 + lift * 1.3
-    auraEm.Rate = 7 + 28 * lift
+    if Config.MagicEffects then
+        light.Brightness = 0.9 + lift * 1.3
+        auraEm.Rate = 7 + 28 * lift
+    else
+        light.Brightness = 0
+        auraEm.Rate = 0
+    end
 
     cfs[trail] = CF(pos + V3(0, 0.3, 0))
     stepEm.Rate = SPARKLES and (14 * sf) or 0
@@ -922,10 +1533,23 @@ local function step(dt)
     Workspace:BulkMoveTo(parts, cfs, Enum.BulkMoveMode.FireCFrameChanged)
 end
 
--- ═══════════════ arranque / limpieza ═══════════════
 local conns = {}
 local errs = 0
-local Companion = {Model = model}
+local Companion = {
+    Model = model,
+    GetMode = function() return "Procedural" end,
+    SetScale = function() warn("[Roxy] El modo respaldo procedural requiere reiniciar para cambiar Scale.") end,
+    SetOffset = function(v)
+        if typeof(v) == "Vector3" then OFFSET = v end
+    end,
+    SetFollowSpeed = function(s)
+        if tonumber(s) then Config.FollowSpeed = math.max(tonumber(s), 1) end
+    end,
+    SetFollowDistance = function(d)
+        if tonumber(d) then Config.FollowDistance = math.max(tonumber(d), 0.1) end
+    end,
+    PlayEmote = triggerProcEmote,
+}
 
 local function Destroy()
     for i = #conns, 1, -1 do
@@ -946,13 +1570,11 @@ conns[#conns + 1] = RunService.RenderStepped:Connect(function(dt)
         errs = 0
     else
         errs += 1
-        if errs == 1 then
-            warn("[Roxy] " .. tostring(err))
-        end
-        if errs >= 30 then
-            Destroy()
-        end
+        if errs == 1 then warn("[Roxy] " .. tostring(err)) end
+        if errs >= 30 then Destroy() end
     end
 end)
 
 env.RoxyCompanion = Companion
+
+
