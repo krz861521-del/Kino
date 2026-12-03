@@ -1,0 +1,1152 @@
+--!nonstrict
+--[[
+    ROXY COMPANION v3  ·  Roxy Migurdia Chibi Pet (UGC) + respaldo procedural
+    Solo la ves tú (todo es del lado del cliente). Pensado para executor (Delta) o LocalScript.
+
+    ─ Qué hace ─
+      1. Descarga el asset UGC por 3 métodos (InsertService → GetObjects → HumanoidDescription).
+      2. Detecta si el ID es Accesorio, Modelo o Personaje y lo prepara según el caso.
+      3. Lo mide, lo escala a la altura que pidas y lo apoya en el suelo.
+      4. Lo anima (rebote, squash & stretch, inclinación, emotes, magia, partículas).
+      5. Si Roblox no deja cargarlo, usa tu modelo procedural original como respaldo.
+
+    ─ Config opcional (ANTES de ejecutar) ─
+        getgenv().RoxyConfig = {
+            AssetId  = 86866978956131,            -- asset UGC
+            Height   = 4.5,                       -- altura visible en studs (tamaño)
+            Offset   = Vector3.new(3.4, 0, 3.0),  -- dónde se para (X = derecha, Z = atrás)
+            Distance = nil,                       -- si lo pones, fuerza la distancia horizontal (studs)
+            FollowSpeed = 18,                     -- velocidad máxima al alcanzarte (studs/s)
+            Smoothness  = 7,                      -- suavidad del movimiento (más alto = más ágil)
+            TeleportDistance = 60,                -- a partir de aquí reaparece a tu lado
+            Float    = 0,                         -- flotar sobre el suelo (0 = pegada al suelo)
+            FaceOffset = 0,                       -- grados; usa 180 si te mira de espaldas
+            Rotation = Vector3.new(0, 0, 0),      -- grados (X,Y,Z) para enderezar el modelo si viene girado
+            Emotes = true, EmoteEvery = {6, 11},  -- emotes al quedarse quieta
+            Sparkles = true, Squash = true, Hop = true,
+            Outline = false,                      -- contorno (UGC); el procedural usa Outline ~= false
+            Fallback = true,                      -- usar el modelo procedural si el UGC falla
+            UseUGC = true,
+            EmoteKey = Enum.KeyCode.H,            -- (opcional) tecla para lanzar un emote
+            Debug = false,
+        }
+    ─ Control en vivo ─
+        local R = getgenv().RoxyCompanion
+        R.Set("Height", 6)            -- tamaño   ·  R.Set("Distance", 6)  ·  R.Set("FollowSpeed", 25)
+        R.Emote("cast")               -- hop, twirl, cast, sleep, wave, look, bow, random
+        R.Destroy()                   -- quitarla
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+local InsertService = game:GetService("InsertService")
+local StarterGui = game:GetService("StarterGui")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+-- evita duplicados: quita la anterior y cancela cualquier carga en curso
+if env.RoxyCompanion then
+    pcall(env.RoxyCompanion.Destroy)
+    env.RoxyCompanion = nil
+end
+local loadToken = {}
+env.RoxyLoadToken = loadToken
+
+local Cfg = env.RoxyConfig or {}
+
+-- ═══════════════ utilidades ═══════════════
+local V3, CF, ANG, PI = Vector3.new, CFrame.new, CFrame.Angles, math.pi
+local NSK = NumberSequenceKeypoint
+local HIDE = CF(0, -5000, 0)
+
+local function smooth(x)
+    x = math.clamp(x, 0, 1)
+    return x * x * (3 - 2 * x)
+end
+
+local function angDiff(a, b)
+    return ((a - b + PI) % (2 * PI)) - PI
+end
+
+local function damp(rate, dt)
+    return 1 - math.exp(-rate * dt)
+end
+
+local function lerp(a, b, t)
+    return a + (b - a) * t
+end
+
+local function numOr(v, def, lo, hi)
+    v = tonumber(v)
+    if not v then
+        v = def
+    end
+    return math.clamp(v, lo, hi)
+end
+
+-- ═══════════════ configuración ═══════════════
+local eeSrc = (typeof(Cfg.EmoteEvery) == "table" and Cfg.EmoteEvery) or (typeof(Cfg.CastEvery) == "table" and Cfg.CastEvery) or nil
+
+local Conf = {
+    AssetId = math.floor(tonumber(Cfg.AssetId) or 86866978956131),
+    UseUGC = Cfg.UseUGC ~= false,
+    Fallback = Cfg.Fallback ~= false,
+    -- compatibilidad: el antiguo "Scale" (0.85 = tamaño base) se traduce a altura
+    Height = numOr(Cfg.Height or (4.5 * (tonumber(Cfg.Scale) or 0.85) / 0.85), 4.5, 1, 20),
+    Offset = (typeof(Cfg.Offset) == "Vector3" and Cfg.Offset) or V3(3.4, 0, 3.0),
+    Distance = Cfg.Distance and numOr(Cfg.Distance, 4.5, 0.5, 60) or false,
+    FollowSpeed = numOr(Cfg.FollowSpeed, 18, 4, 80),
+    Smoothness = numOr(Cfg.Smoothness, 7, 1, 30),
+    TeleportDistance = numOr(Cfg.TeleportDistance, 60, 15, 500),
+    Float = numOr(Cfg.Float, 0, 0, 10),
+    FaceOffset = numOr(Cfg.FaceOffset, 0, -360, 360),
+    Rotation = (typeof(Cfg.Rotation) == "Vector3" and Cfg.Rotation) or V3(0, 0, 0),
+    Emotes = Cfg.Emotes ~= false,
+    EmoteMin = numOr(eeSrc and eeSrc[1], 6, 1, 600),
+    EmoteMax = numOr(eeSrc and eeSrc[2], 11, 1, 600),
+    Sparkles = Cfg.Sparkles ~= false,
+    Squash = Cfg.Squash ~= false,
+    Hop = Cfg.Hop ~= false,
+    Outline = Cfg.Outline == true,
+    Debug = Cfg.Debug == true,
+}
+
+local LIMITS = {
+    Height = {1, 20},
+    FollowSpeed = {4, 80},
+    Smoothness = {1, 30},
+    TeleportDistance = {15, 500},
+    Float = {0, 10},
+    FaceOffset = {-360, 360},
+    EmoteMin = {1, 600},
+    EmoteMax = {1, 600},
+}
+
+local function log(...)
+    if Conf.Debug then
+        print("[Roxy]", ...)
+    end
+end
+
+local function notify(text)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {Title = "Roxy", Text = text, Duration = 4})
+    end)
+end
+
+-- ═══════════════ carga del asset UGC ═══════════════
+-- Ejecuta fn en otro hilo y espera como máximo `seconds` (evita que un yield colgado bloquee todo)
+local function callWithTimeout(seconds, fn, ...)
+    local args = table.pack(...)
+    local finished, okFlag, result = false, false, nil
+    local thread = task.spawn(function()
+        local s, r = pcall(fn, table.unpack(args, 1, args.n))
+        okFlag, result, finished = s, r, true
+    end)
+    local t0 = os.clock()
+    while not finished and os.clock() - t0 < seconds do
+        task.wait()
+    end
+    if not finished then
+        pcall(task.cancel, thread)
+        return false, "timeout (" .. seconds .. "s)"
+    end
+    return okFlag, result
+end
+
+-- Qué es el asset: Character (tiene Humanoid), Accessory (tiene Accessory/Hat) o Model (solo partes)
+local function classify(container)
+    if container:FindFirstChildWhichIsA("Humanoid", true) then
+        return "Character"
+    end
+    if container:FindFirstChildWhichIsA("Accoutrement", true) then
+        return "Accessory"
+    end
+    if container:FindFirstChildWhichIsA("BasePart", true) then
+        return "Model"
+    end
+    return nil
+end
+
+local function wrapObjects(objs)
+    local holder = Instance.new("Folder")
+    for _, o in ipairs(objs) do
+        o.Parent = holder
+    end
+    return holder
+end
+
+local LOADERS = {
+    {
+        name = "InsertService:LoadAsset",
+        fn = function(id)
+            return InsertService:LoadAsset(id)
+        end,
+    },
+    {
+        name = "game:GetObjects",
+        fn = function(id)
+            local objs = game:GetObjects("rbxassetid://" .. id)
+            if type(objs) == "table" and #objs > 0 then
+                return wrapObjects(objs)
+            end
+            return nil
+        end,
+    },
+}
+
+-- API oficial: se cuelga el asset de un rig R15 por HumanoidDescription y se extrae el accesorio.
+-- Se prueban varias ranuras porque el asset puede ser Hat, Back, Shoulder, Front, Waist, etc.
+local ACCESSORY_FIELDS = {
+    "HatAccessory", "BackAccessory", "ShouldersAccessory", "FrontAccessory",
+    "WaistAccessory", "NeckAccessory", "HairAccessory", "FaceAccessory",
+}
+
+local function viaDescription(id, stale)
+    local lastErr = "el rig no recibió ningún accesorio"
+    for _, field in ipairs(ACCESSORY_FIELDS) do
+        if stale() then
+            return {err = "cancelado"}
+        end
+        local desc = Instance.new("HumanoidDescription")
+        desc[field] = tostring(id)
+        local ok, model = pcall(function()
+            return Players:CreateHumanoidModelFromDescriptionAsync(desc, Enum.HumanoidRigType.R15)
+        end)
+        if not ok then
+            local ok2, model2 = pcall(function()
+                return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R15)
+            end)
+            ok, model = ok2, model2
+        end
+        desc:Destroy()
+        if ok and model then
+            local acc = model:FindFirstChildWhichIsA("Accoutrement", true)
+            local root = model:FindFirstChild("HumanoidRootPart")
+            if acc and acc:FindFirstChild("Handle") and root then
+                return {src = {container = model, kind = "Accessory", refCF = root.CFrame, via = "HumanoidDescription." .. field}}
+            end
+            model:Destroy()
+        else
+            lastErr = tostring(model)
+        end
+    end
+    return {err = lastErr}
+end
+
+local function loadSource(id, stale)
+    local cache = env.RoxyUGCCache
+    if type(cache) ~= "table" then
+        cache = {}
+        env.RoxyUGCCache = cache
+    end
+    local hit = cache[id]
+    if hit and hit.container then
+        return hit, "cache"
+    end
+    local errs = {}
+    for _, L in ipairs(LOADERS) do
+        if stale() then
+            return nil, "cancelado"
+        end
+        local ok, res = callWithTimeout(12, L.fn, id)
+        if ok and typeof(res) == "Instance" then
+            local kind = classify(res)
+            if kind then
+                local src = {container = res, kind = kind, via = L.name}
+                cache[id] = src
+                return src, L.name
+            end
+            pcall(function()
+                res:Destroy()
+            end)
+            errs[#errs + 1] = L.name .. ": el asset no contiene partes"
+        else
+            errs[#errs + 1] = L.name .. ": " .. tostring(res)
+        end
+    end
+    if not stale() then
+        local ok, res = callWithTimeout(45, viaDescription, id, stale)
+        if ok and type(res) == "table" and res.src then
+            cache[id] = res.src
+            return res.src, res.src.via
+        end
+        errs[#errs + 1] = "HumanoidDescription: " .. tostring((ok and type(res) == "table" and res.err) or res)
+    end
+    return nil, table.concat(errs, " | ")
+end
+
+-- ═══════════════ preparación del visual (UGC) ═══════════════
+-- Clona el asset, lo deja inmóvil (Anchored), lo mide y guarda cada pieza respecto a "los pies".
+local function buildVisual(src)
+    local okc, clone = pcall(function()
+        return src.container:Clone()
+    end)
+    if not okc or not clone then
+        return nil, "no se pudo clonar el asset"
+    end
+    local visual = Instance.new("Model")
+    visual.Name = "Roxy"
+    if src.kind == "Accessory" then
+        local acc = clone:FindFirstChildWhichIsA("Accoutrement", true)
+        if not acc then
+            clone:Destroy()
+            return nil, "sin accesorio dentro del asset"
+        end
+        for _, child in ipairs(acc:GetChildren()) do
+            child.Parent = visual
+        end
+    else
+        for _, child in ipairs(clone:GetChildren()) do
+            child.Parent = visual
+        end
+    end
+    clone:Destroy()
+
+    local parts = {}
+    for _, d in ipairs(visual:GetDescendants()) do
+        if d:IsA("LuaSourceContainer") or d:IsA("JointInstance") or d:IsA("WeldConstraint") or d:IsA("Constraint") then
+            d:Destroy()
+        elseif d:IsA("BasePart") then
+            d.Anchored = true
+            d.CanCollide = false
+            d.CanTouch = false
+            d.CanQuery = false
+            d.Massless = true
+            parts[#parts + 1] = d
+        end
+    end
+    if #parts == 0 then
+        visual:Destroy()
+        return nil, "el asset no tiene partes visibles"
+    end
+
+    -- marco de referencia del "muñeco": orientación de la pieza principal corregida por el Attachment
+    -- (así queda de pie y mirando a -Z, igual que cuando se usa en un avatar) + tu corrección manual
+    local handle = visual:FindFirstChild("Handle", true) or parts[1]
+    local ref
+    if src.refCF then
+        ref = src.refCF
+    else
+        local att = handle:FindFirstChildWhichIsA("Attachment")
+        local attRot = att and (att.CFrame - att.CFrame.Position) or CF()
+        ref = handle.CFrame * attRot
+    end
+    local rot = Conf.Rotation
+    ref = ref * ANG(math.rad(rot.X), math.rad(rot.Y), math.rad(rot.Z))
+
+    local mn = V3(math.huge, math.huge, math.huge)
+    local mx = V3(-math.huge, -math.huge, -math.huge)
+    for _, p in ipairs(parts) do
+        local rel = ref:ToObjectSpace(p.CFrame)
+        local mesh = p:FindFirstChildOfClass("SpecialMesh")
+        local eff, off = p.Size, V3(0, 0, 0)
+        if mesh and mesh.MeshType == Enum.MeshType.FileMesh then
+            eff = V3(p.Size.X * mesh.Scale.X, p.Size.Y * mesh.Scale.Y, p.Size.Z * mesh.Scale.Z)
+            off = mesh.Offset
+        end
+        local h = eff / 2
+        for _, sx in ipairs({-1, 1}) do
+            for _, sy in ipairs({-1, 1}) do
+                for _, sz in ipairs({-1, 1}) do
+                    local c = rel * (off + V3(sx * h.X, sy * h.Y, sz * h.Z))
+                    mn = V3(math.min(mn.X, c.X), math.min(mn.Y, c.Y), math.min(mn.Z, c.Z))
+                    mx = V3(math.max(mx.X, c.X), math.max(mx.Y, c.Y), math.max(mx.Z, c.Z))
+                end
+            end
+        end
+    end
+    local height0 = mx.Y - mn.Y
+    if not (height0 > 0.05) or height0 ~= height0 or height0 == math.huge then
+        visual:Destroy()
+        return nil, "no se pudo medir el modelo"
+    end
+    local feet = V3((mn.X + mx.X) / 2, mn.Y, (mn.Z + mx.Z) / 2)
+
+    local entries = {}
+    for _, p in ipairs(parts) do
+        local rel = ref:ToObjectSpace(p.CFrame) - feet
+        local rotOnly = rel - rel.Position
+        local mesh = p:FindFirstChildOfClass("SpecialMesh")
+        local isFile = mesh ~= nil and mesh.MeshType == Enum.MeshType.FileMesh
+        entries[#entries + 1] = {
+            part = p,
+            pos = rel.Position,
+            rot = rotOnly,
+            size = p.Size,
+            ax = rotOnly.RightVector,
+            ay = rotOnly.UpVector,
+            az = rotOnly.LookVector,
+            mesh = isFile and mesh or nil,
+            meshScale = isFile and mesh.Scale or nil,
+            meshOff = isFile and mesh.Offset or nil,
+        }
+    end
+    return {model = visual, entries = entries, height0 = height0, size = mx - mn}
+end
+
+-- ═══════════════ animación: curva de salto con squash & stretch ═══════════════
+-- pp: 0..1 · devuelve (altura, deformación)  deformación < 0 = aplastada, > 0 = estirada
+local function jumpCurve(pp, H)
+    if pp <= 0 or pp >= 1 then
+        return 0, 0
+    end
+    if pp < 0.16 then
+        return 0, -0.16 * smooth(pp / 0.16)
+    end
+    if pp > 0.9 then
+        return 0, -0.14 * (1 - smooth((pp - 0.9) / 0.1))
+    end
+    local q = (pp - 0.16) / 0.74
+    local y = 4 * q * (1 - q) * H
+    local sq = 0.1 * math.sin(q * PI)
+    if q < 0.15 then
+        sq = lerp(-0.16, 0.1 * math.sin(0.15 * PI), smooth(q / 0.15))
+    end
+    if q > 0.9 then
+        sq = lerp(sq, -0.14, smooth((q - 0.9) / 0.1))
+    end
+    return y, sq
+end
+
+local EMOTES = {
+    hop = {dur = 1.7, w = 3},
+    twirl = {dur = 1.9, w = 2},
+    cast = {dur = 3.8, w = 3},
+    sleep = {dur = 5.2, w = 1.5},
+    wave = {dur = 2.3, w = 2},
+    look = {dur = 3.2, w = 2},
+    bow = {dur = 1.9, w = 1},
+}
+
+local function pickEmote(last)
+    local total = 0
+    for name, e in pairs(EMOTES) do
+        if name ~= last then
+            total += e.w
+        end
+    end
+    local r = math.random() * total
+    for name, e in pairs(EMOTES) do
+        if name ~= last then
+            r -= e.w
+            if r <= 0 then
+                return name
+            end
+        end
+    end
+    return "hop"
+end
+
+-- ═══════════════ motor UGC: seguimiento + animación + magia ═══════════════
+local function startUGC(src, stale, onFatal)
+    local vis, why = buildVisual(src)
+    if not vis then
+        return nil, why
+    end
+    local entries, height0 = vis.entries, vis.height0
+    log("asset:", src.via, "tipo:", src.kind, "partes:", #entries, "altura nativa:", height0)
+
+    local model = Instance.new("Model")
+    model.Name = HttpService:GenerateGUID(false)
+    vis.model.Parent = model
+
+    local conns = {}
+    local destroyed = false
+    local Companion = {Mode = "UGC", Model = model, Config = Conf, Source = src.via, Kind = src.kind}
+
+    local function Destroy()
+        if destroyed then
+            return
+        end
+        destroyed = true
+        for i = #conns, 1, -1 do
+            pcall(function()
+                conns[i]:Disconnect()
+            end)
+            conns[i] = nil
+        end
+        pcall(function()
+            model:Destroy()
+        end)
+        if env.RoxyCompanion == Companion then
+            env.RoxyCompanion = nil
+        end
+    end
+    Companion.Destroy = Destroy
+
+    local ok, err = pcall(function()
+        -- ── arrays de BulkMoveTo: primero las piezas del asset, luego los efectos ──
+        local bParts, bCFs = {}, {}
+        for i, e in ipairs(entries) do
+            bParts[i] = e.part
+            bCFs[i] = e.part.CFrame
+        end
+
+        local fxFolder = Instance.new("Folder")
+        fxFolder.Name = "FX"
+        fxFolder.Parent = model
+        local WATER = Color3.fromRGB(96, 186, 255)
+        local CYAN = Color3.fromRGB(150, 224, 255)
+        local WHITE = Color3.fromRGB(255, 255, 255)
+        local NEON = Enum.Material.Neon
+
+        local function mkfx(size, color, material, shape, trans)
+            local p = Instance.new("Part")
+            p.Anchored = true
+            p.CanCollide = false
+            p.CanQuery = false
+            p.CanTouch = false
+            p.Massless = true
+            p.CastShadow = false
+            p.Color = color
+            p.Material = material or Enum.Material.SmoothPlastic
+            p.Transparency = trans or 0
+            if shape == "C" then
+                p.Shape = Enum.PartType.Cylinder
+            elseif shape == "E" then
+                local m = Instance.new("SpecialMesh")
+                m.MeshType = Enum.MeshType.Sphere
+                m.Parent = p
+            end
+            p.Size = size
+            p.Parent = fxFolder
+            local i = #bParts + 1
+            bParts[i] = p
+            bCFs[i] = HIDE
+            return i
+        end
+
+        local iChest = mkfx(V3(2, 3, 2), WHITE, nil, nil, 1)
+        local iFeet = mkfx(V3(0.5, 0.2, 0.5), WHITE, nil, nil, 1)
+        local iZ = mkfx(V3(0.2, 0.2, 0.2), WHITE, nil, nil, 1)
+        local iDisc = mkfx(V3(0.06, 4, 4), WATER, NEON, "C", 0.6)
+        local runes, runes2 = {}, {}
+        for j = 1, 12 do
+            runes[j] = mkfx(V3(0.9, 0.05, 0.4), CYAN, NEON, nil, 0.15)
+        end
+        for j = 1, 8 do
+            runes2[j] = mkfx(V3(0.5, 0.05, 0.25), WHITE, NEON, nil, 0.25)
+        end
+        local iOrb = mkfx(V3(1, 1, 1), WATER, Enum.Material.Glass, "E", 0.4)
+        bParts[iOrb].Reflectance = 0.1
+        local iCore = mkfx(V3(1, 1, 1), Color3.fromRGB(210, 240, 255), NEON, "E", 0.5)
+
+        -- partículas
+        local function emitter(parent)
+            local e = Instance.new("ParticleEmitter")
+            e.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+            e.LightEmission = 1
+            e.Rate = 0
+            e.Parent = parent
+            return e
+        end
+
+        local auraEm = emitter(bParts[iChest])
+        auraEm.Color = ColorSequence.new(WHITE, WATER)
+        auraEm.Lifetime = NumberRange.new(1.2, 2.0)
+        auraEm.SpreadAngle = Vector2.new(180, 180)
+        auraEm.Acceleration = V3(0, 0.5, 0)
+        auraEm.Rate = 6
+        pcall(function()
+            auraEm.Shape = Enum.ParticleEmitterShape.Sphere
+        end)
+
+        local stepEm = emitter(bParts[iFeet])
+        stepEm.Color = ColorSequence.new(WHITE, WATER)
+        stepEm.Lifetime = NumberRange.new(0.4, 0.8)
+        stepEm.SpreadAngle = Vector2.new(40, 40)
+        stepEm.Acceleration = V3(0, -8, 0)
+
+        local burstEm = emitter(bParts[iFeet])
+        burstEm.Color = ColorSequence.new(WHITE, WATER)
+        burstEm.Lifetime = NumberRange.new(0.5, 1.0)
+        burstEm.SpreadAngle = Vector2.new(75, 75)
+        burstEm.Acceleration = V3(0, -9, 0)
+        burstEm.Drag = 1
+
+        local orbEm = emitter(bParts[iOrb])
+        orbEm.Color = ColorSequence.new(Color3.fromRGB(220, 245, 255), WATER)
+        orbEm.LightEmission = 0.8
+        orbEm.Lifetime = NumberRange.new(0.5, 0.9)
+        orbEm.SpreadAngle = Vector2.new(180, 180)
+        orbEm.Drag = 1.5
+
+        local light = Instance.new("PointLight")
+        light.Color = WATER
+        light.Brightness = 0.6
+        light.Parent = bParts[iChest]
+
+        -- "Zzz" (emote de sueño)
+        local zGui = Instance.new("BillboardGui")
+        zGui.Size = UDim2.fromOffset(160, 160)
+        zGui.AlwaysOnTop = true
+        zGui.Enabled = false
+        zGui.Parent = bParts[iZ]
+        local zLabels = {}
+        for i = 1, 3 do
+            local l = Instance.new("TextLabel")
+            l.BackgroundTransparency = 1
+            l.Text = i == 1 and "z" or "Z"
+            l.Font = Enum.Font.GothamBlack
+            l.TextColor3 = Color3.fromRGB(190, 225, 255)
+            l.TextStrokeTransparency = 0.4
+            l.TextSize = 20 + i * 8
+            l.Size = UDim2.fromOffset(40, 40)
+            l.AnchorPoint = Vector2.new(0.5, 0.5)
+            l.Parent = zGui
+            zLabels[i] = l
+        end
+
+        -- las partículas y los símbolos dependen del tamaño: se reajustan si cambias Height
+        local function retuneFx()
+            local H = Conf.Height
+            local ps = H / 4.5
+            bParts[iChest].Size = V3(H * 0.7, H * 0.9, H * 0.7)
+            light.Range = 8 + H * 1.5
+            auraEm.Size = NumberSequence.new({NSK.new(0, 0.14 * ps), NSK.new(1, 0)})
+            auraEm.Speed = NumberRange.new(0.3 * ps, 0.9 * ps)
+            stepEm.Size = NumberSequence.new({NSK.new(0, 0.18 * ps), NSK.new(1, 0)})
+            stepEm.Speed = NumberRange.new(2 * ps, 4 * ps)
+            burstEm.Size = NumberSequence.new({NSK.new(0, 0.26 * ps), NSK.new(1, 0)})
+            burstEm.Speed = NumberRange.new(5 * ps, 10 * ps)
+            orbEm.Size = NumberSequence.new({NSK.new(0, 0.28 * ps), NSK.new(1, 0)})
+            orbEm.Speed = NumberRange.new(3 * ps, 7 * ps)
+            for _, i in ipairs(runes) do
+                bParts[i].Size = V3(H * 0.2, 0.05, H * 0.09)
+            end
+            for _, i in ipairs(runes2) do
+                bParts[i].Size = V3(H * 0.12, 0.05, H * 0.06)
+            end
+        end
+        retuneFx()
+
+        local function burstFx(n)
+            if Conf.Sparkles then
+                burstEm:Emit(n)
+            end
+        end
+
+        -- contorno opcional (estilo anime)
+        if Conf.Outline then
+            local hl = Instance.new("Highlight")
+            hl.Adornee = vis.model
+            hl.FillTransparency = 1
+            hl.OutlineColor = Color3.fromRGB(34, 26, 62)
+            hl.OutlineTransparency = 0
+            hl.DepthMode = Enum.HighlightDepthMode.Occluded
+            hl.Parent = model
+        end
+
+        -- escala + deformación (squash & stretch) aplicada a cada pieza respecto a los pies
+        local lastK, lastDX, lastDY = -1, -1, -1
+        local function applyDeform(k, dx, dy)
+            for _, e in ipairs(entries) do
+                local sx = V3(e.ax.X * dx, e.ax.Y * dy, e.ax.Z * dx).Magnitude
+                local sy = V3(e.ay.X * dx, e.ay.Y * dy, e.ay.Z * dx).Magnitude
+                local sz = V3(e.az.X * dx, e.az.Y * dy, e.az.Z * dx).Magnitude
+                e.part.Size = V3(
+                    math.max(e.size.X * sx * k, 0.001),
+                    math.max(e.size.Y * sy * k, 0.001),
+                    math.max(e.size.Z * sz * k, 0.001)
+                )
+                if e.mesh then
+                    e.mesh.Scale = V3(e.meshScale.X * sx * k, e.meshScale.Y * sy * k, e.meshScale.Z * sz * k)
+                    e.mesh.Offset = e.meshOff * k
+                end
+            end
+            lastK, lastDX, lastDY = k, dx, dy
+        end
+
+        -- ── suelo ──
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.RespectCanCollide = true
+        rp.IgnoreWater = true
+        local function refreshFilter()
+            local list = {model}
+            for _, pl in ipairs(Players:GetPlayers()) do
+                if pl.Character then
+                    list[#list + 1] = pl.Character
+                end
+            end
+            rp.FilterDescendantsInstances = list
+        end
+        local function groundAt(x, z, fromY)
+            local r = Workspace:Raycast(V3(x, fromY, z), V3(0, -80, 0), rp)
+            return r and r.Position.Y
+        end
+
+        -- ── estado ──
+        local t, phase, bankS = 0, 0, 0
+        local pos, vel
+        local yaw, ay = 0, 0
+        local rcChar, filterT = nil, 0
+        local emote, emoteT0, emoteDur, lastEmote = nil, 0, 3, nil
+        local nextEmote = 3 + math.random() * 3
+        local pendingEmote
+        local hopStart, hopLanded, wasJump = nil, false, false
+        local lastLand, burstDone, orbWasOn, circleShown = -1, false, false, false
+        local first = true
+
+        local function step(dt)
+            dt = math.min(dt, 0.05)
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if not hrp then
+                return
+            end
+            t += dt
+            if char ~= rcChar or t - filterT > 3 then
+                rcChar, filterT = char, t
+                refreshFilter()
+            end
+
+            local H = Conf.Height
+            local hp = hrp.Position
+            local look = hrp.CFrame.LookVector
+            local hy0 = math.atan2(-look.X, -look.Z)
+            local feetY = hp.Y - 3
+
+            local offset = Conf.Offset
+            if Conf.Distance then
+                local m = V3(offset.X, 0, offset.Z).Magnitude
+                if m > 0.01 then
+                    local s = Conf.Distance / m
+                    offset = V3(offset.X * s, offset.Y, offset.Z * s)
+                end
+            end
+
+            if not pos then
+                ay, yaw = hy0, hy0
+                local tp0 = hp + ANG(0, ay, 0) * offset
+                pos = V3(tp0.X, groundAt(tp0.X, tp0.Z, hp.Y) or feetY, tp0.Z)
+                vel = V3(0, 0, 0)
+            end
+
+            -- ── a dónde debe ir (el ángulo de referencia se suaviza: sin tirones al girar) ──
+            ay += angDiff(hy0, ay) * damp(2.2, dt)
+            local tp = hp + ANG(0, ay, 0) * offset
+            local flat = V3(tp.X - hp.X, 0, tp.Z - hp.Z)
+            if flat.Magnitude > 0.5 then
+                local hit = Workspace:Raycast(hp, flat, rp)
+                if hit then
+                    tp = hp + flat.Unit * math.max(hit.Distance - 1.6, 1.2)
+                end
+            end
+            local to = V3(tp.X - pos.X, 0, tp.Z - pos.Z)
+            local dist = to.Magnitude
+            if dist > Conf.TeleportDistance or math.abs(feetY - pos.Y) > 45 then
+                pos = V3(tp.X, groundAt(tp.X, tp.Z, hp.Y) or feetY, tp.Z)
+                vel = V3(0, 0, 0)
+                to, dist = V3(0, 0, 0), 0
+                burstFx(18)
+            end
+
+            -- ── movimiento suave con velocidad máxima ──
+            local pv = hrp.AssemblyLinearVelocity
+            local pspd = V3(pv.X, 0, pv.Z).Magnitude
+            local maxSp = math.max(Conf.FollowSpeed, pspd * 1.2 + 6)
+            local desired = dist > 0.8 and to.Unit * math.min(maxSp, dist * 3.2) or V3(0, 0, 0)
+            vel = vel:Lerp(desired, damp(Conf.Smoothness, dt))
+            local sp = vel.Magnitude
+            local np = pos + vel * dt
+            local fromY = math.max(pos.Y + 3.5, math.min(hp.Y, pos.Y + 8))
+            local targetY = groundAt(np.X, np.Z, fromY) or feetY
+            local yRate = (pos.Y < targetY) and 30 or 16 -- sube rápido: nunca se hunde en el suelo
+            pos = V3(np.X, pos.Y + (targetY - pos.Y) * damp(yRate, dt), np.Z)
+
+            local moving = sp > 1.2
+            local toP = hp - pos
+            local fd = moving and vel or V3(toP.X, 0, toP.Z)
+            local turn = 0
+            if fd.Magnitude > 0.05 then
+                local dy = math.atan2(-fd.X, -fd.Z)
+                turn = angDiff(dy, yaw)
+                yaw += turn * damp(moving and 9 or 4, dt)
+            end
+            bankS += (math.clamp(moving and turn * 0.8 or 0, -0.3, 0.3) - bankS) * damp(4, dt)
+
+            -- ── acumuladores de pose ──
+            local bY, sq, pitch, roll, yawX = 0, 0, 0, 0, 0
+            local sf = math.clamp(sp / 6, 0, 1)
+            local run = math.clamp((sp - 8) / 10, 0, 1)
+
+            -- rebote al caminar (squash al caer, stretch en el aire)
+            local cadence = 1.8 + sp * 0.2
+            phase = (phase + dt * cadence * PI * sf) % (2 * PI)
+            local u = math.abs(math.sin(phase))
+            bY += H * (0.06 + 0.04 * run) * sf * u
+            sq += sf * (0.055 * u * u - 0.09 * (1 - u) ^ 3)
+            pitch += -0.10 * sf - 0.10 * run
+            roll += math.sin(phase) * 0.06 * sf + bankS
+            yawX += math.sin(phase) * 0.06 * sf
+
+            -- respiración y vaivén cuando está quieta
+            local idle = 1 - sf
+            sq += 0.012 * math.sin(t * 2.1) * idle
+            roll += 0.025 * math.sin(t * 0.9) * idle
+            yawX += 0.05 * math.sin(t * 0.6) * idle
+
+            -- brinquito cuando tú brincas
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            local jumping = hum ~= nil and hum:GetState() == Enum.HumanoidStateType.Jumping
+            if Conf.Hop and jumping and not wasJump and not hopStart then
+                hopStart, hopLanded = t, false
+            end
+            wasJump = jumping
+            if hopStart then
+                local pp = (t - hopStart) / 0.85
+                if pp >= 1 then
+                    hopStart = nil
+                else
+                    local y, s = jumpCurve(pp, H * 0.28)
+                    bY += y
+                    sq += s
+                    if pp > 0.9 and not hopLanded then
+                        hopLanded = true
+                        burstFx(10)
+                    end
+                end
+            end
+
+            -- ── emotes al quedarse quieta ──
+            if not emote then
+                local want = pendingEmote
+                pendingEmote = nil
+                if want == "random" then
+                    want = pickEmote(lastEmote)
+                end
+                if not want and Conf.Emotes and t >= nextEmote and sp < 3 then
+                    want = pickEmote(lastEmote)
+                end
+                if want and EMOTES[want] and sp < 6 then
+                    emote, emoteT0, emoteDur, lastEmote = want, t, EMOTES[want].dur, want
+                    burstDone, lastLand = false, -1
+                end
+            end
+
+            local circleA, orbOn, orbR, orbQ, zOn, zP = 0, false, 0, 0, false, 0
+            local lightBoost = 0
+            if emote then
+                local p = (t - emoteT0) / emoteDur
+                if p >= 1 or sp > 6 then
+                    emote = nil
+                    nextEmote = t + Conf.EmoteMin + math.random() * math.max(Conf.EmoteMax - Conf.EmoteMin, 0)
+                else
+                    local ev = math.min(smooth(p / 0.12), smooth((1 - p) / 0.12))
+                    if emote == "hop" then
+                        local pp = (p * 2) % 1
+                        local y, s = jumpCurve(pp, H * 0.32)
+                        bY += y
+                        sq += s
+                        local idx = math.floor(p * 2)
+                        if pp > 0.9 and lastLand ~= idx then
+                            lastLand = idx
+                            burstFx(14)
+                        end
+                        roll += math.sin(p * PI * 4) * 0.06
+                    elseif emote == "twirl" then
+                        local pp = math.min(p / 0.85, 1)
+                        yawX += 2 * PI * smooth(pp)
+                        local y, s = jumpCurve(math.min(p / 0.9, 1), H * 0.38)
+                        bY += y
+                        sq += s
+                        roll += math.sin(pp * PI) * 0.12
+                        if p > 0.9 and not burstDone then
+                            burstDone = true
+                            burstFx(24)
+                        end
+                    elseif emote == "cast" then
+                        circleA = smooth(p / 0.15) * smooth((1 - p) / 0.12)
+                        if p < 0.2 then
+                            local a = smooth(p / 0.2)
+                            sq += -0.10 * a
+                            pitch += 0.12 * a
+                        else
+                            local a = smooth((p - 0.2) / 0.15) * smooth((1 - p) / 0.1)
+                            bY += H * 0.10 * a + math.sin(t * 3) * H * 0.01 * a
+                            sq += 0.05 * a
+                            pitch += 0.12 * a
+                        end
+                        if p > 0.2 and p < 0.92 then
+                            orbOn = true
+                            orbR = H * 0.26 * smooth((p - 0.2) / 0.3)
+                            if p > 0.72 then
+                                orbQ = (p - 0.72) / 0.2
+                                pitch += -0.28 * math.sin(orbQ * PI)
+                                sq += 0.06 * math.sin(orbQ * PI)
+                            end
+                            lightBoost = 1.3 * smooth((p - 0.2) / 0.3)
+                        end
+                    elseif emote == "sleep" then
+                        local a = smooth(p / 0.2) * smooth((1 - p) / 0.15)
+                        pitch += -0.30 * a + math.sin(t * 1.2) * 0.04 * a
+                        sq += -0.07 * a + math.sin(t * 1.2) * 0.02 * a
+                        zOn, zP = true, p
+                        if p > 0.93 then
+                            local y, s = jumpCurve((p - 0.93) / 0.07, H * 0.16)
+                            bY += y
+                            sq += s
+                        end
+                    elseif emote == "wave" then
+                        roll += math.sin(t * 9) * 0.2 * ev
+                        yawX += math.sin(t * 4.5) * 0.12 * ev
+                        bY += math.abs(math.sin(t * 9)) * H * 0.03 * ev
+                        sq += 0.03 * math.sin(t * 9) * ev
+                    elseif emote == "look" then
+                        yawX += math.sin(p * PI * 2) * 0.9 * ev
+                        pitch += -0.08 * ev * math.sin(p * PI * 4)
+                        roll += 0.08 * math.sin(p * PI * 2) * ev
+                    elseif emote == "bow" then
+                        local a = math.sin(p * PI)
+                        pitch += -0.55 * a ^ 1.2
+                        sq += -0.05 * a
+                    end
+                end
+            end
+
+            -- ── transformación final ──
+            local k = H / height0
+            local sqv = Conf.Squash and math.clamp(sq, -0.25, 0.2) or 0
+            local dy = 1 + sqv
+            local dx = 1 / math.sqrt(dy)
+            if math.abs(k - lastK) > 0.0005 or math.abs(dx - lastDX) > 0.002 or math.abs(dy - lastDY) > 0.002 then
+                applyDeform(k, dx, dy)
+            end
+
+            local G = V3(pos.X, pos.Y + Conf.Float + math.max(bY, 0), pos.Z)
+            local yawTotal = yaw + math.rad(Conf.FaceOffset) + yawX
+            local R = ANG(0, yawTotal, 0) * ANG(pitch, 0, roll)
+            local base = CF(G) * R
+            for i, e in ipairs(entries) do
+                local p0 = e.pos
+                bCFs[i] = base * CF(p0.X * dx * k, p0.Y * dy * k, p0.Z * dx * k) * e.rot
+            end
+
+            -- ── efectos ──
+            bCFs[iChest] = CF(G + V3(0, H * 0.5, 0))
+            bCFs[iFeet] = CF(pos.X, pos.Y + 0.15, pos.Z)
+            bCFs[iZ] = CF(G + V3(0, H * 1.05, 0))
+
+            if circleA > 0.02 then
+                circleShown = true
+                local c0 = V3(pos.X, pos.Y + 0.08, pos.Z)
+                local d = H * 2.1 * circleA
+                bParts[iDisc].Size = V3(0.06, d, d)
+                bCFs[iDisc] = CF(c0) * ANG(0, 0, PI / 2)
+                local rr = H * 0.95 * circleA
+                for j = 1, #runes do
+                    local a = (j / #runes) * 2 * PI + t * 0.9
+                    bCFs[runes[j]] = CF(c0 + V3(0, 0.03, 0)) * ANG(0, a, 0) * CF(0, 0, -rr)
+                end
+                local r2 = H * 0.55 * circleA
+                for j = 1, #runes2 do
+                    local a = (j / #runes2) * 2 * PI - t * 1.4
+                    bCFs[runes2[j]] = CF(c0 + V3(0, 0.05, 0)) * ANG(0, a, 0) * CF(0, 0, -r2)
+                end
+            elseif circleShown then
+                circleShown = false
+                bCFs[iDisc] = HIDE
+                for _, i in ipairs(runes) do
+                    bCFs[i] = HIDE
+                end
+                for _, i in ipairs(runes2) do
+                    bCFs[i] = HIDE
+                end
+            end
+
+            if orbOn then
+                local r = math.max(orbR, 0.05)
+                local fwd = ANG(0, yawTotal, 0).LookVector
+                local opos = G + V3(0, H + r + H * 0.08, 0)
+                if orbQ > 0 then
+                    opos = opos + fwd * (orbQ * H * 3.4) + V3(0, -orbQ * orbQ * H * 0.35, 0)
+                    r = r * (1 - 0.35 * orbQ)
+                end
+                bParts[iOrb].Size = V3(r * 2, r * 2, r * 2)
+                bParts[iCore].Size = V3(r * 1.1, r * 1.1, r * 1.1)
+                bCFs[iOrb] = CF(opos)
+                bCFs[iCore] = CF(opos) * ANG(t * 2, t * 3, 0)
+                orbEm.Rate = orbQ > 0 and 70 or 18
+            else
+                if orbWasOn then
+                    orbEm.Rate = 0
+                    orbEm:Emit(26) -- salpicadura al terminar (antes de esconder la bola)
+                end
+                bCFs[iOrb] = HIDE
+                bCFs[iCore] = HIDE
+            end
+            orbWasOn = orbOn
+
+            zGui.Enabled = zOn
+            if zOn then
+                for i = 1, 3 do
+                    local ph = (zP * 3 + i / 3) % 1
+                    zLabels[i].Position = UDim2.fromOffset(70 + i * 14 + math.sin(ph * 6) * 6, 150 - ph * 130)
+                    zLabels[i].TextTransparency = ph > 0.7 and (ph - 0.7) / 0.3 or 0
+                    zLabels[i].TextStrokeTransparency = 0.4 + 0.6 * (ph > 0.7 and (ph - 0.7) / 0.3 or 0)
+                end
+            end
+
+            light.Brightness = 0.6 + lightBoost + 0.3 * circleA + 0.08 * math.sin(t * 5)
+            auraEm.Rate = 6 * (H / 4.5) + 30 * circleA
+            stepEm.Rate = Conf.Sparkles and (14 * sf) or 0
+
+            if first then
+                first = false
+                burstFx(20) -- aparece con brillitos
+            end
+
+            Workspace:BulkMoveTo(bParts, bCFs, Enum.BulkMoveMode.FireCFrameChanged)
+        end
+
+        -- ── arranque ──
+        local function attach()
+            model.Parent = Workspace.CurrentCamera or Workspace
+        end
+        attach()
+        conns[#conns + 1] = Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(attach)
+
+        local errs = 0
+        conns[#conns + 1] = RunService.RenderStepped:Connect(function(dt)
+            local okStep, e = pcall(step, dt)
+            if okStep then
+                errs = 0
+            else
+                errs += 1
+                if errs == 1 then
+                    warn("[Roxy] " .. tostring(e))
+                end
+                if errs >= 30 then
+                    Destroy()
+                    if onFatal then
+                        task.defer(onFatal)
+                    end
+                end
+            end
+        end)
+
+        if typeof(Cfg.EmoteKey) == "EnumItem" then
+            conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input, processed)
+                )
+                if not processed and input.KeyCode == Cfg.EmoteKey then
+                    pendingEmote = "random"
+                end
+            end)
+        end
+
+        -- ── API pública ──
+        function Companion.Set(key, value)
+            if Conf[key] == nil then
+                return false
+            end
+            if key == "Distance" then
+                Conf.Distance = (value and numOr(value, 4.5, 0.5, 60)) or false
+                return true
+            end
+            local rule = LIMITS[key]
+            if rule then
+                value = math.clamp(tonumber(value) or Conf[key], rule[1], rule[2])
+            elseif key == "Offset" and typeof(value) ~= "Vector3" then
+                return false
+            end
+            Conf[key] = value
+            if key == "Height" then
+                retuneFx()
+            end
+            return true
+        end
+
+        function Companion.Emote(name)
+            if name == "random" or EMOTES[name] then
+                pendingEmote = name
+                return true
+            end
+            return false
+        end
+    end)
+
+    if not ok then
+        Destroy()
+        return nil, tostring(err)
+    end
+    env.RoxyCompanion = Companion
+    return Companion
+end
+
+-- ═══════════════ respaldo: tu modelo procedural original (sin cambios de lógica) ═══════════════
+local function startProcedural()
+--@@PROCEDURAL@@
+    return Companion
+end
+
+-- ═══════════════ arranque ═══════════════
+local function main()
+    local function stale()
+        return env.RoxyLoadToken ~= loadToken
+    end
+
+    local function useFallback(reason)
+        if stale() then
+            return
+        end
+        if not Conf.Fallback then
+            notify("No se pudo cargar a Roxy (respaldo desactivado)")
+            return
+        end
+        warn("[Roxy] usando modelo procedural de respaldo: " .. tostring(reason))
+        notify("Usando el modelo de respaldo")
+        local okP, c = pcall(startProcedural)
+        if okP and c then
+            c.Mode = "Procedural"
+            c.Config = Conf
+            c.Set = function()
+                return false
+            end
+            c.Emote = function()
+                return false
+            end
+            env.RoxyCompanion = c
+        else
+            warn("[Roxy] fallo el modelo procedural: " .. tostring(c))
+        end
+    end
+
+    if not Conf.UseUGC then
+        useFallback("UseUGC desactivado")
+        return
+    end
+
+    notify("Cargando a Roxy...")
+    local src, how = loadSource(Conf.AssetId, stale)
+    if stale() then
+        return
+    end
+    if not src then
+        warn("[Roxy] no se pudo cargar el UGC " .. tostring(Conf.AssetId) .. ": " .. tostring(how))
+        useFallback(how)
+        return
+    end
+
+    local okS, comp, why = pcall(startUGC, src, stale, function()
+        useFallback("el motor UGC falló repetidamente")
+    end)
+    if stale() then
+        if okS and comp then
+            comp.Destroy()
+        end
+        return
+    end
+    if okS and comp then
+        notify("Roxy lista ✨")
+        return
+    end
+    useFallback(okS and why or comp)
+end
+
+task.spawn(main)
