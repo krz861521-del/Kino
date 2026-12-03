@@ -1,791 +1,588 @@
---[[ BLR · Auto Dribble v8 · cliente · mismas claves que getgenv().AutoDribbleSettings
-	Auto Dribble + Revenge (persigue y barre a quien te roba el balón) + Aura (marca al ladrón).
-	F7 dribble · F8 revenge · F9 aura · F10 panel · AutoDribbleSettings.report() copia el diagnóstico · .unload()
-	Corregido respecto a la versión anterior:
-	· WaitForChild sin timeout (cuelgue al reaparecer) · O() trataba como rival a ti y a tus compañeros sin equipos
-	· la persecución con Humanoid:Move en Heartbeat la pisaba el control del juego en cada frame (ahora RenderStep tras el input)
-	· el plan B de barrida hacía clic izquierdo (= tiro) en el borde de pantalla (ahora botón o tecla E; el remote solo al final)
-	· GetDescendants repetido y reintentos sin tope · Length = 0 reiniciaba la animación en bucle · G() sin pcall dentro de D()
-	· parpadeos de HasBall sumaban riñones falsos (debounce de 150 ms) · el Aura estaba en la config pero sin código
-	· sin panel para móvil ni descarga completa · bucles por frame sin protección ni límite de frecuencia ]]
-
--- 1) SERVICIOS, JANITOR Y LOG ---------------------------------------------------------------------
 local Players = game:GetService("Players")
-local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local UIS = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
 local HttpService = game:GetService("HttpService")
-local StarterGui = game:GetService("StarterGui")
-local L = Players.LocalPlayer or Players.PlayerAdded:Wait()
-local ENV = getgenv and getgenv() or _G
-local dead = false
 
-local errs, trash, ctrash = {}, {}, {}
-local function guard(tag, f, ...)
-	local ok, e = pcall(f, ...)
-	if not ok then
-		errs[tag] = (errs[tag] or 0) + 1
-		if errs[tag] <= 3 then warn("[AutoDribble] " .. tag .. ": " .. tostring(e)) end
-	end
-	return ok, e
-end
-local function keep(x) trash[#trash + 1] = x return x end
-local function ckeep(x) ctrash[#ctrash + 1] = x return x end
-local function sweep(list)
-	for i = #list, 1, -1 do
-		local x = list[i]
-		list[i] = nil
-		guard("limpieza", function()
-			local t = typeof(x)
-			if t == "RBXScriptConnection" then x:Disconnect()
-			elseif t == "Instance" then x:Destroy()
-			elseif t == "function" then x() end
-		end)
-	end
+local LocalPlayer = Players.LocalPlayer
+local env = getgenv()
+
+if env.DragonCompanion then
+    pcall(env.DragonCompanion.Destroy)
 end
 
--- 2) AJUSTES (mismas claves que antes) Y PERSISTENCIA ----------------------------------------------
-local S = ENV.AutoDribbleSettings
-if type(S) ~= "table" then
-	S = {}
-	ENV.AutoDribbleSettings = S
-end
-local preset = {} -- claves que ya tenías definidas: el archivo no las pisa
-for k in pairs(S) do preset[k] = true end
-if type(S.unload) == "function" then guard("previo", S.unload)
-elseif type(S.stop) == "function" then guard("previo", S.stop) end
-
-local DEF = {
-	Enabled = true,
-	range = 30,         -- distancia máx. a la que se vigila una barrida
-	cooldown = 0.3,     -- seg. mínimos entre dribbles
-	approach = true,    -- solo reacciona si la barrida viene hacia ti
-	window = 0.45,      -- tiempo máx. al impacto para disparar (+ ping)
-	near = 8,           -- dentro de esta distancia ya cuenta como amenaza
-	hit = 7,            -- distancia mínima de paso para considerarla impacto
-	key = Enum.KeyCode.F7,
-	always = false,     -- reaccionar a cualquier rival cercano, no solo a quien barre
-	Revenge = true,
-	revengeRange = 12,  -- distancia a la que barres al ladrón
-	revengeTime = 8,    -- seg. máx. persiguiendo
-	rkey = Enum.KeyCode.F8,
-	kidneys = 0,
-	Aura = true,
-	auraShake = true,
-	auraText = "ROBADO",
-	auraColor = Color3.fromRGB(0, 170, 255),
-	auraKey = Enum.KeyCode.F9,
-	panelKey = Enum.KeyCode.F10,
-	collapsed = false,
-	file = "BLR_AutoDribble_v8.json",
+local Cfg = env.DragonConfig or {}
+local SC = Cfg.Scale or 0.5
+local OFFSET = Cfg.Offset or Vector3.new(4.6, 3.8, 0.5)
+local FOLLOW = Cfg.Follow or 5
+local COL = {
+    Body = Cfg.Body or Color3.fromRGB(150, 20, 30),
+    Dark = Cfg.Dark or Color3.fromRGB(84, 10, 18),
+    Belly = Cfg.Belly or Color3.fromRGB(226, 178, 98),
+    Bone = Cfg.Bone or Color3.fromRGB(236, 224, 192),
+    Wing = Cfg.Wing or Color3.fromRGB(196, 34, 44),
+    WingBone = Cfg.WingBone or Color3.fromRGB(70, 9, 15),
+    Eye = Cfg.Eye or Color3.fromRGB(255, 196, 40),
+    Fire = Cfg.Fire or Color3.fromRGB(255, 120, 30),
+    Mouth = Color3.fromRGB(120, 16, 26),
 }
-for k, v in pairs(DEF) do
-	if typeof(S[k]) ~= typeof(v) then S[k] = v end -- también corrige tipos erróneos
-end
-local LIM = { range = { 5, 200 }, cooldown = { 0.05, 5 }, window = { 0.1, 2 }, near = { 2, 30 }, hit = { 2, 30 },
-	revengeRange = { 4, 40 }, revengeTime = { 1, 30 }, kidneys = { 0, 1e9 } }
-local function clampAll()
-	for k, lim in pairs(LIM) do S[k] = math.clamp(S[k], lim[1], lim[2]) end
-	S.kidneys = math.floor(S.kidneys)
-end
-clampAll()
-local SAVEB = { "Enabled", "Revenge", "Aura", "auraShake", "always", "approach", "collapsed" }
-local SAVEN = { "range", "revengeRange", "revengeTime", "kidneys" }
-local function loadCfg()
-	if not (isfile and readfile and isfile(S.file)) then return end
-	local ok, d = pcall(function() return HttpService:JSONDecode(readfile(S.file)) end)
-	if not ok or type(d) ~= "table" then return end -- archivo corrupto: valores por defecto
-	for _, k in ipairs(SAVEB) do
-		if not preset[k] and type(d[k]) == "boolean" then S[k] = d[k] end
-	end
-	for _, k in ipairs(SAVEN) do
-		if not preset[k] and type(d[k]) == "number" then S[k] = d[k] end
-	end
-	clampAll()
-end
-local function saveCfg()
-	if not writefile then return end
-	local d = {}
-	for _, k in ipairs(SAVEB) do d[k] = S[k] end
-	for _, k in ipairs(SAVEN) do d[k] = S[k] end
-	guard("guardar", function() writefile(S.file, HttpService:JSONEncode(d)) end)
-end
-loadCfg()
 
--- 3) ESTADO COMPARTIDO Y UTILIDADES ---------------------------------------------------------------
-local char, root, hum
-local vc, tracks = {}, {}
-local remote, dribbles
-local ballC, ballAt = nil, -1e9
-local pingV, pingAt = 0, -1e9
-local last = -1e9 -- último dribble
-local ST = { fired = 0, revenge = 0, tackles = 0, why = "iniciando" }
-local RV = { had = false, watch = 0, lastScan = 0, lastTk = 0, seen = 0, deadline = 0 }
-local refresh, unload, rvClear, guiObj
-refresh = function() end
+local V3, CF, ANG, PI = Vector3.new, CFrame.new, CFrame.Angles, math.pi
+local HIDE = CF(0, -5000, 0)
 
-local function ping()
-	local now = os.clock()
-	if now - pingAt > 1 then
-		pingAt = now
-		local ok, p = pcall(L.GetNetworkPing, L)
-		if ok and type(p) == "number" then pingV = math.clamp(p, 0, 0.25) end
-	end
-	return pingV
-end
-local function alive()
-	return char ~= nil and hum ~= nil and root ~= nil and hum.Parent ~= nil and root.Parent ~= nil and hum.Health > 0
-end
-local function badState() -- aturdido / ragdoll: no tiene sentido disparar ni perseguir
-	if hum.PlatformStand then return true end
-	local s = hum:GetState()
-	return s == Enum.HumanoidStateType.Dead or s == Enum.HumanoidStateType.Ragdoll
-		or s == Enum.HumanoidStateType.FallingDown
-end
-local function val(name) -- Values.<name> de tu personaje (nil si no existe)
-	local o = vc[name]
-	if not (o and o.Parent) then
-		local v = char and char:FindFirstChild("Values")
-		o = v and v:FindFirstChild(name) or nil
-		vc[name] = o
-	end
-	if o then return o.Value end
-	return nil
-end
-local function pval(p, name) -- Values.<name> de otro jugador
-	local c = p.Character
-	local v = c and c:FindFirstChild("Values")
-	local o = v and v:FindFirstChild(name)
-	if o then return o.Value end
-	return nil
-end
-local function hasBall() return val("HasBall") == true end
-local function ball()
-	if ballC and ballC.Parent then return ballC end
-	local now = os.clock()
-	if now - ballAt < 1 then return nil end
-	ballAt = now
-	local f = workspace:FindFirstChild("Football") or workspace:FindFirstChild("Football", true)
-	ballC = f and (f:IsA("BasePart") and f or f:FindFirstChild("Hitbox") or f:FindFirstChildWhichIsA("BasePart", true)) or nil
-	return ballC
-end
-local function setWhy(s) ST.why = s end
-local function notify(text)
-	guard("notificacion", function()
-		StarterGui:SetCore("SendNotification", { Title = "Auto Dribble", Text = text, Duration = 3 })
-	end)
+local model = Instance.new("Model")
+model.Name = HttpService:GenerateGUID(false)
+local parts, cfs, count = {}, {}, 0
+
+local function mk(class, size, color, material, kind)
+    local p = Instance.new(class)
+    p.Anchored = true
+    p.CanCollide = false
+    p.CanQuery = false
+    p.CanTouch = false
+    p.Massless = true
+    p.Color = color
+    p.Material = material or Enum.Material.SmoothPlastic
+    if kind == "C" then
+        p.Shape = Enum.PartType.Cylinder
+    elseif kind == "E" then
+        local m = Instance.new("SpecialMesh")
+        m.MeshType = Enum.MeshType.Sphere
+        m.Parent = p
+    end
+    p.Size = size * SC
+    p.CastShadow = math.max(size.X, size.Y, size.Z) * SC > 0.9
+    p.Parent = model
+    count += 1
+    parts[count] = p
+    cfs[count] = HIDE
+    return count, p
 end
 
--- 4) DESCUBRIMIENTO: remote Dribble, animaciones y plan B de barrida -------------------------------
-local function bfs(start, test, cap)
-	local q, h, n = { start }, 1, 0
-	while q[h] do
-		local o = q[h]
-		h = h + 1
-		local ok, kids = pcall(o.GetChildren, o)
-		if ok then
-			for _, c in ipairs(kids) do
-				n = n + 1
-				if n > cap then return nil end
-				if test(c) then return c end
-				q[#q + 1] = c
-			end
-		end
-		if h % 300 == 0 then task.wait() end
-	end
-	return nil
-end
-local function isDribble(o, strict)
-	if not (o:IsA("RemoteEvent") or o:IsA("RemoteFunction")) then return false end
-	if not string.find(string.lower(o.Name), "dribble", 1, true) then return false end
-	return (not strict) or string.find(string.lower(o:GetFullName()), "ball", 1, true) ~= nil
-end
-local function findDribbles()
-	local function fromModule(m)
-		local ok, t = pcall(require, m)
-		if ok and type(t) == "table" and type(t.Dribbles) == "table" then return t.Dribbles end
-		return nil
-	end
-	local a = RS:FindFirstChild("Assets")
-	local m = a and a:FindFirstChild("Animations")
-	if m and m:IsA("ModuleScript") then
-		local d = fromModule(m)
-		if d then return d end
-	end
-	local found
-	bfs(RS, function(o)
-		if o:IsA("ModuleScript") and o.Name == "Animations" then
-			found = fromModule(o)
-			return found ~= nil
-		end
-		return false
-	end, 40000)
-	return found
-end
-local busy, dAt = false, -1e9
-local function discover() -- máx. una búsqueda cada 30 s: nada de bucles de reintento sin tope
-	if busy or dead or os.clock() - dAt < 30 then return end
-	busy, dAt = true, os.clock()
-	task.spawn(function()
-		guard("descubrir", function()
-			for _ = 1, 6 do
-				if dead then return end
-				if not (remote and remote.Parent) then
-					local o = RS
-					for _, n in ipairs({ "Packages", "Knit", "Services", "BallService", "RE", "Dribble" }) do
-						o = o and o:FindFirstChild(n)
-					end
-					remote = o or bfs(RS, function(d) return isDribble(d, true) end, 40000)
-						or bfs(RS, function(d) return isDribble(d, false) end, 40000)
-				end
-				if not dribbles then dribbles = findDribbles() end
-				if remote and dribbles then return end
-				task.wait(3)
-			end
-		end)
-		busy = false
-	end)
-end
-local TB, TR = { scan = -1e9 }, { at = -1e9, busy = false }
-local TWORDS = { "tackle", "slide", "steal" }
-local function tackleButton() -- botón táctil de barrida: por nombre/texto, cacheado
-	if TB.btn and TB.btn.Parent then return TB.btn end
-	if os.clock() - TB.scan < 5 then return nil end
-	TB.scan = os.clock()
-	local pg = L:FindFirstChild("PlayerGui")
-	for _, d in ipairs(pg and pg:GetDescendants() or {}) do
-		if d:IsA("GuiButton") then
-			local n = string.lower(d.Name)
-			if d:IsA("TextButton") then n = n .. " " .. string.lower(d.Text) end
-			for _, w in ipairs(TWORDS) do
-				if string.find(n, w, 1, true) then
-					TB.btn = d
-					return d
-				end
-			end
-		end
-	end
-	return nil
-end
-local function tackleRemote() -- remote de barrida: el tuyo (revengeRemote) o uno llamado tackle/slide/steal
-	local o = S.revengeRemote
-	if typeof(o) == "Instance" then return o end
-	if TR.inst and TR.inst.Parent then return TR.inst end
-	if TR.busy or os.clock() - TR.at < 15 then return nil end
-	TR.busy = true
-	local want = type(o) == "string" and string.lower(o) or nil
-	TR.inst = bfs(RS, function(d)
-		if not d:IsA("RemoteEvent") then return false end
-		local n = string.lower(d.Name)
-		if want then return n == want end
-		return n == "tackle" or n == "slide" or n == "steal"
-	end, 40000)
-	TR.at = os.clock()
-	TR.busy = false
-	return TR.inst
+local function between(idx, a, b, up)
+    cfs[idx] = CFrame.lookAt((a + b) / 2, b, up)
 end
 
--- 5) PERSONAJE ------------------------------------------------------------------------------------
-local function track(style)
-	local t = tracks[style]
-	if t then return t end
-	if not dribbles then return nil end
-	local id = dribbles[style]
-	if type(id) == "number" then id = "rbxassetid://" .. id end
-	if type(id) ~= "string" then return nil end
-	local a = Instance.new("Animation")
-	a.AnimationId = id
-	t = (hum:FindFirstChildOfClass("Animator") or hum):LoadAnimation(a)
-	t.Looped = false
-	tracks[style] = t
-	return t
-end
-local function bind(c)
-	sweep(ctrash)
-	char, root, hum, vc, tracks = nil, nil, nil, {}, {}
-	last = -1e9
-	if rvClear then rvClear() end
-	local r = c:WaitForChild("HumanoidRootPart", 10)
-	local h = c:WaitForChild("Humanoid", 10)
-	if dead or not (r and h) or L.Character ~= c then return end
-	char, root, hum = c, r, h
-	ckeep(h.Died:Connect(function() if rvClear then rvClear() end end))
-	task.spawn(function() -- precarga la animación del estilo actual cuando el módulo esté listo
-		for _ = 1, 40 do
-			if dead or dribbles then break end
-			task.wait(0.5)
-		end
-		guard("precarga", function()
-			local ps = L:FindFirstChild("PlayerStats")
-			local sv = ps and ps:FindFirstChild("Style")
-			if sv and char == c then track(sv.Value) end
-		end)
-	end)
+local function cyl(idx, a, b)
+    cfs[idx] = CFrame.lookAt((a + b) / 2, b) * ANG(0, PI / 2, 0)
 end
 
--- 6) AUTO DRIBBLE ---------------------------------------------------------------------------------
-local function enemy(p)
-	return p ~= L and (not (L.Team and p.Team) or L.Team ~= p.Team)
-end
-local function sliding(p)
-	local c = p.Character
-	if not c then return false end
-	local h = c:FindFirstChildOfClass("Humanoid")
-	if h and h.Health <= 0 then return false end
-	local x = pval(p, "Sliding")
-	if x == true or (type(x) == "number" and x > 0) then return true end
-	local r = c:FindFirstChild("HumanoidRootPart")
-	return h ~= nil and r ~= nil and h.MoveDirection.Magnitude > 0 and h.WalkSpeed == 0
-		and r.AssemblyLinearVelocity.Magnitude > 12
-end
-local function closest(r) -- distancia, tiempo al punto de mayor aproximación y distancia de paso
-	local o = r.Position - root.Position
-	local d = o.Magnitude
-	local v = r.AssemblyLinearVelocity - root.AssemblyLinearVelocity
-	local vv = v:Dot(v)
-	if vv < 1 then return d, math.huge, d end
-	local t = -o:Dot(v) / vv
-	if t < 0 then return d, math.huge, math.huge end
-	return d, t, (o + v * t).Magnitude
-end
-local function playAnim(d)
-	local ps = L:FindFirstChild("PlayerStats")
-	local sv = ps and ps:FindFirstChild("Style")
-	local t = sv and track(sv.Value)
-	if not t then return end
-	if not t.IsPlaying or (t.Length > 0 and t.TimePosition > t.Length * 0.7) then
-		if t.IsPlaying then t:Stop(0) end
-		t.Priority = Enum.AnimationPriority.Action
-		t:Play(0)
-	end
-	t:AdjustSpeed(math.clamp(1 + (10 - d) / 10, 1, 2))
-end
-local function placeBall()
-	local b = ball()
-	if not (b and not b.Anchored) then return end
-	if (b.Position - root.Position).Magnitude > 15 then return end
-	local rp = RaycastParams.new()
-	rp.FilterType = Enum.RaycastFilterType.Exclude
-	rp.FilterDescendantsInstances = { char, b.Parent == workspace and b or b.Parent }
-	local hit = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), rp)
-	b.AssemblyLinearVelocity = root.AssemblyLinearVelocity
-	b.AssemblyAngularVelocity = Vector3.new()
-	b.CFrame = CFrame.new(root.Position.X, hit and hit.Position.Y + b.Size.Y / 2 or root.Position.Y - 2.5, root.Position.Z)
-end
-local function dribble(d)
-	if not (remote and remote.Parent) then
-		discover()
-		return
-	end
-	last = os.clock()
-	guard("dribble", function()
-		if remote:IsA("RemoteFunction") then task.spawn(remote.InvokeServer, remote) else remote:FireServer() end
-	end)
-	ST.fired = ST.fired + 1
-	guard("animacion", playAnim, d)
-	guard("balon", placeBall)
-end
-local function scan(now)
-	if not S.Enabled then return setWhy("apagado") end
-	if not alive() then return setWhy("sin personaje") end
-	if not (remote and remote.Parent) then
-		discover()
-		return setWhy("buscando remote")
-	end
-	if badState() then return setWhy("aturdido") end
-	if not hasBall() then return setWhy("sin balón") end
-	if now - last < S.cooldown then return end
-	local w = S.window + ping()
-	local bestP, bestD, bestS
-	for _, p in ipairs(Players:GetPlayers()) do
-		if enemy(p) and (S.always or sliding(p)) then
-			local c = p.Character
-			local r = c and c:FindFirstChild("HumanoidRootPart")
-			if r then
-				local d, t, m = closest(r)
-				if d < S.range and (not S.approach or (m <= S.hit and (t <= w or d <= S.near))) then
-					local sc = math.min(t, 9) + d * 0.001
-					if not bestS or sc < bestS then bestP, bestD, bestS = p, d, sc end
-				end
-			end
-		end
-	end
-	if bestP then
-		setWhy("dribble → " .. bestP.DisplayName)
-		dribble(bestD)
-	else
-		setWhy("vigilando")
-	end
+local function tri(i1, i2, a, b, c)
+    local ab, ac, bc = b - a, c - a, c - b
+    local abd, acd, bcd = ab:Dot(ab), ac:Dot(ac), bc:Dot(bc)
+    if abd > acd and abd > bcd then
+        c, a = a, c
+    elseif acd > bcd and acd > abd then
+        a, b = b, a
+    end
+    ab, ac, bc = b - a, c - a, c - b
+    local cr = ac:Cross(ab)
+    if cr.Magnitude < 1e-4 or bc.Magnitude < 1e-4 then
+        cfs[i1] = HIDE
+        cfs[i2] = HIDE
+        return
+    end
+    local right = cr.Unit
+    local up = bc:Cross(right).Unit
+    local back = bc.Unit
+    local height = math.abs(ab:Dot(up))
+    parts[i1].Size = V3(0.04, math.max(height, 0.05), math.max(math.abs(ab:Dot(back)), 0.05))
+    cfs[i1] = CFrame.fromMatrix((a + b) / 2, right, up, back)
+    parts[i2].Size = V3(0.04, math.max(height, 0.05), math.max(math.abs(ac:Dot(back)), 0.05))
+    cfs[i2] = CFrame.fromMatrix((a + c) / 2, -right, up, -back)
 end
 
--- 7) AURA: marca al ladrón con un resaltado y un cartel -------------------------------------------
-local AU = {}
-local function auraOff()
-	for _, k in ipairs({ "hl", "bb" }) do
-		local o = AU[k]
-		AU[k] = nil
-		if o then guard("aura", function() o:Destroy() end) end
-	end
-	AU.lb, AU.target = nil, nil
-end
-local function auraOn(p)
-	local c = p.Character
-	local head = c and (c:FindFirstChild("Head") or c:FindFirstChild("HumanoidRootPart"))
-	if not head then return end
-	auraOff()
-	if not (AU.folder and AU.folder.Parent) then
-		AU.folder = keep(Instance.new("Folder"))
-		AU.folder.Name = "BLRAura"
-		AU.folder.Parent = (gethui and gethui()) or game:GetService("CoreGui")
-	end
-	local hl = Instance.new("Highlight")
-	hl.Adornee = c
-	hl.FillColor = S.auraColor
-	hl.OutlineColor = S.auraColor
-	hl.FillTransparency = 0.5
-	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.Parent = AU.folder
-	local bb = Instance.new("BillboardGui")
-	bb.Adornee = head
-	bb.AlwaysOnTop = true
-	bb.Size = UDim2.fromOffset(150, 36)
-	bb.StudsOffset = Vector3.new(0, 3.2, 0)
-	bb.Parent = AU.folder
-	local lb = Instance.new("TextLabel")
-	lb.BackgroundTransparency = 1
-	lb.Size = UDim2.fromScale(1, 1)
-	lb.Font = Enum.Font.GothamBold
-	lb.TextSize = 24
-	lb.TextColor3 = S.auraColor
-	lb.TextStrokeTransparency = 0
-	lb.Text = S.auraText
-	lb.Parent = bb
-	AU.hl, AU.bb, AU.lb, AU.target = hl, bb, lb, p
-end
-local function auraStep(now)
-	local th = RV.thief
-	if not (S.Aura and th) then
-		if AU.hl then auraOff() end
-		return
-	end
-	if AU.target ~= th or not AU.hl then
-		auraOn(th)
-		return
-	end
-	local ad = AU.hl.Adornee
-	if not (ad and ad.Parent) then return auraOff() end -- el ladrón reapareció o se fue
-	AU.hl.FillTransparency = 0.5 + 0.2 * math.sin(now * 8)
-	if S.auraShake then
-		AU.lb.Position = UDim2.fromOffset(math.random(-3, 3), math.random(-3, 3))
-	else
-		AU.lb.Position = UDim2.fromOffset(0, 0)
-	end
+local iChest = mk("Part", V3(3.3, 3.2, 3.0), COL.Body, nil, "E")
+local iMid = mk("Part", V3(3.2, 3.0, 3.4), COL.Body, nil, "E")
+local iHip = mk("Part", V3(2.9, 2.7, 2.9), COL.Body, nil, "E")
+local iBelly = mk("Part", V3(2.1, 1.7, 6.4), COL.Belly, nil, "E")
+
+local backSpikes = {}
+do
+    local bsz = {-2.2, -1.4, -0.6, 0.2, 1.0, 1.8, 2.6}
+    local bsy = {1.55, 1.68, 1.62, 1.5, 1.45, 1.38, 1.2}
+    local bsh = {0.8, 0.95, 1.0, 1.0, 0.95, 0.85, 0.7}
+    for k = 1, #bsz do
+        backSpikes[k] = {mk("WedgePart", V3(0.32, bsh[k], 0.9), COL.Dark), bsy[k] + bsh[k] / 2 - 0.15, bsz[k]}
+    end
 end
 
--- 8) REVENGE: perseguir y barrer a quien te roba el balón ------------------------------------------
-local function tackle() -- 1) remote que tú indiques · 2) botón de barrida · 3) tecla E · 4) remote descubierto
-	ST.tackles = ST.tackles + 1
-	if typeof(S.revengeRemote) == "Instance" or type(S.revengeRemote) == "string" then
-		local x = tackleRemote()
-		if x then
-			guard("barrida-remote", function() x:FireServer() end)
-			return
-		end
-	end
-	local b = tackleButton()
-	if b and getconnections then
-		local n = 0
-		for _, sig in ipairs({ b.MouseButton1Down, b.MouseButton1Click, b.MouseButton1Up, b.Activated, b.TouchTap }) do
-			guard("barrida-boton", function()
-				for _, c in ipairs(getconnections(sig)) do
-					c:Fire()
-					n = n + 1
-				end
-			end)
-		end
-		if n > 0 then return end
-	end
-	local ok = guard("barrida-tecla", function()
-		local vim = game:GetService("VirtualInputManager")
-		vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-		task.delay(0.06, function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
-	end)
-	if ok then return end
-	local x = tackleRemote()
-	if x then guard("barrida-remote", function() x:FireServer() end) end
-end
-local function carrierEnemy() -- rival con el balón; exige equipos conocidos para no perseguir a compañeros
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= L and L.Team and p.Team and L.Team ~= p.Team and pval(p, "HasBall") == true then return p end
-	end
-	return nil
-end
-rvClear = function()
-	RV.thief = nil
-	auraOff()
-end
-local function rvStep(now)
-	if not (S.Revenge and alive()) then
-		RV.had, RV.lostAt = false, nil
-		if RV.thief then rvClear() end
-		return
-	end
-	if hasBall() then
-		if RV.thief then -- recuperaste el balón mientras perseguías
-			S.kidneys = S.kidneys + 1
-			ST.revenge = ST.revenge + 1
-			saveCfg()
-			notify("💀 " .. RV.thief.DisplayName .. " perdió un riñón (" .. S.kidneys .. ")")
-			rvClear()
-		end
-		RV.had, RV.lostAt = true, nil
-		return
-	end
-	if RV.had then -- pérdida real solo si dura más de 150 ms (HasBall parpadea)
-		RV.lostAt = RV.lostAt or now
-		if now - RV.lostAt < 0.15 then return end
-		RV.had, RV.lostAt, RV.watch = false, nil, now + 0.6
-	end
-	if now - RV.lastScan >= 0.1 and (RV.thief or now < RV.watch) then
-		RV.lastScan = now
-		local p = carrierEnemy()
-		if p then
-			if p ~= RV.thief then
-				RV.thief = p
-				RV.deadline = now + S.revengeTime
-			end
-			RV.seen = now
-		end
-	end
-	local th = RV.thief
-	if not th then return end
-	local c = th.Character
-	local r = c and c:FindFirstChild("HumanoidRootPart")
-	if not r or now > RV.deadline or now - RV.seen > 1 then return rvClear() end
-	local d = (r.Position - root.Position).Magnitude
-	if d > 80 then return rvClear() end
-	if badState() or val("Sliding") == true then return end
-	if d <= S.revengeRange and now - RV.lastTk > 0.6 then
-		RV.lastTk = now
-		task.spawn(tackle)
-	end
-end
-local function chaseStep() -- RenderStep tras el input: el control del juego ya no pisa el movimiento
-	local th = RV.thief
-	if not (th and S.Revenge and alive()) or badState() or val("Sliding") == true then return end
-	local c = th.Character
-	local r = c and c:FindFirstChild("HumanoidRootPart")
-	if not r then return end
-	local off, v = r.Position - root.Position, r.AssemblyLinearVelocity
-	local dir = Vector3.new(off.X + v.X * 0.25, 0, off.Z + v.Z * 0.25)
-	if dir.Magnitude > 0.5 then hum:Move(dir.Unit, false) end
+local legs = {}
+do
+    local defs = {
+        {1, V3(1.35, -0.8, -1.7), true},
+        {-1, V3(-1.35, -0.8, -1.7), true},
+        {1, V3(1.3, -0.7, 2.0), false},
+        {-1, V3(-1.3, -0.7, 2.0), false},
+    }
+    for _, d in ipairs(defs) do
+        local l = {side = d[1], hip = d[2], fore = d[3], cl = {}}
+        l.up = mk("Part", V3(1.0, 1.9, 1.1), COL.Body, nil, "E")
+        l.lo = mk("Part", V3(0.75, 1.7, 0.8), COL.Body, nil, "E")
+        l.ft = mk("Part", V3(0.95, 0.34, 1.2), COL.Dark, nil, "E")
+        for c = 1, 3 do
+            l.cl[c] = mk("WedgePart", V3(0.16, 0.3, 0.55), COL.Bone)
+        end
+        legs[#legs + 1] = l
+    end
 end
 
--- 9) PLANIFICADOR ---------------------------------------------------------------------------------
-local jobs = { -- { periodo, etiqueta, función }
-	{ 0.033, "dribble", scan }, { 0.033, "revenge", rvStep }, { 0.033, "aura", auraStep },
-	{ 0.25, "ui", function() refresh() end },
-}
-for _, j in ipairs(jobs) do j.t = 0 end
-local function onBeat()
-	local now = os.clock()
-	for _, j in ipairs(jobs) do
-		if now - j.t >= j[1] then
-			j.t = now
-			guard(j[2], j[3], now)
-		end
-	end
+local NN, NSP = 5, 0.85
+local neckSeg, neckSpk, neckBelly, neckW = {}, {}, {}, {}
+for j = 1, NN do
+    local w = 1.85 - 0.09 * j
+    neckW[j] = w
+    neckSeg[j] = mk("Part", V3(w, w * 0.95, NSP * 1.9), COL.Body, nil, "E")
+    neckBelly[j] = mk("Part", V3(w * 0.55, w * 0.4, NSP * 1.8), COL.Belly, nil, "E")
+    neckSpk[j] = mk("WedgePart", V3(0.26, 0.55 - 0.04 * j, 0.8), COL.Dark)
 end
 
--- 10) INFORME -------------------------------------------------------------------------------------
-local function report()
-	local lines = {
-		"[AutoDribble] informe",
-		"remote Dribble: " .. (remote and remote:GetFullName() or "NO ENCONTRADO"),
-		"animaciones: " .. (dribbles and "sí" or "NO") .. " · estilos con pista: " .. (function()
-			local n = 0
-			for _ in pairs(tracks) do n = n + 1 end
-			return n
-		end)(),
-		"dribbles " .. ST.fired .. " · venganzas " .. ST.revenge .. " · barridas " .. ST.tackles .. " · riñones " .. S.kidneys,
-		"equipo: " .. tostring(L.Team and L.Team.Name) .. " · HasBall: " .. tostring(val("HasBall"))
-			.. " · Sliding propio: " .. tostring(val("Sliding")),
-		"botón de barrida: " .. (TB.btn and TB.btn:GetFullName() or "no encontrado")
-			.. " · remote de barrida: " .. (TR.inst and TR.inst:GetFullName() or "sin usar"),
-		"estado: " .. ST.why,
-	}
-	for tag, n in pairs(errs) do lines[#lines + 1] = "errores " .. tag .. ": " .. n end
-	local text = table.concat(lines, "\n")
-	print(text)
-	if setclipboard then guard("portapapeles", setclipboard, text) end
-	return text
+local TN, TSP = 13, 0.9
+local tailSeg, tailSpk, tailW = {}, {}, {}
+for i = 1, TN do
+    local w = 2.0 * (1 - (i - 1) / TN) ^ 0.9 + 0.22
+    tailW[i] = w
+    tailSeg[i] = mk("Part", V3(w, w * 0.92, TSP * 1.95), COL.Body, nil, "E")
+    if i < TN then
+        tailSpk[i] = mk("WedgePart", V3(0.26, 0.72 * (1 - i / TN) + 0.22, TSP * 1.1), COL.Dark)
+    end
+end
+local tip = {}
+for k = 1, 4 do
+    tip[k] = mk("WedgePart", V3(0.1, 1, 1), COL.Dark)
 end
 
--- 11) INTERFAZ Y TECLAS ---------------------------------------------------------------------------
-local ROWS = {
-	{ key = "Enabled", name = "Auto Dribble", st = function() return ST.why end },
-	{ key = "Revenge", name = "Revenge", st = function()
-		if not S.Revenge then return "apagado" end
-		if not L.Team then return "sin equipos" end
-		return RV.thief and ("→ " .. RV.thief.DisplayName) or "vigilando"
-	end },
-	{ key = "Aura", name = "Aura", st = function() return S.auraShake and "shake" or "fija" end },
-}
-local function toggle(row)
-	S[row.key] = not S[row.key]
-	saveCfg()
-	notify(row.name .. (S[row.key] and " ON" or " OFF"))
-	refresh()
+local hd = {}
+hd.skull = mk("Part", V3(2.0, 1.75, 2.4), COL.Body, nil, "E")
+hd.snout = mk("Part", V3(1.2, 0.95, 2.3), COL.Body, nil, "E")
+hd.nose = mk("Part", V3(0.95, 0.55, 1.0), COL.Dark, nil, "E")
+hd.ridge = mk("WedgePart", V3(0.26, 0.34, 2.0), COL.Dark)
+hd.palate = mk("Part", V3(0.85, 0.1, 1.7), COL.Mouth)
+hd.jaw = mk("Part", V3(1.0, 0.5, 2.2), COL.Body, nil, "E")
+hd.tongue = mk("Part", V3(0.7, 0.12, 1.7), COL.Mouth)
+hd.upTeeth, hd.lowTeeth = {}, {}
+for _, s in ipairs({1, -1}) do
+    for _, z in ipairs({-1.9, -2.25, -2.55}) do
+        hd.upTeeth[#hd.upTeeth + 1] = {mk("WedgePart", V3(0.14, 0.34, 0.16), COL.Bone), s * 0.36, -0.66, z}
+    end
+    hd.upTeeth[#hd.upTeeth + 1] = {mk("WedgePart", V3(0.18, 0.55, 0.2), COL.Bone), s * 0.4, -0.7, -1.45}
+    for _, z in ipairs({-0.9, -1.35, -1.8}) do
+        hd.lowTeeth[#hd.lowTeeth + 1] = {mk("WedgePart", V3(0.12, 0.28, 0.14), COL.Bone), s * 0.34, 0.3, z}
+    end
 end
-local function buildGui()
-	local COL = {
-		bg = Color3.fromRGB(14, 16, 26), card = Color3.fromRGB(30, 33, 48), txt = Color3.fromRGB(235, 238, 248),
-		mut = Color3.fromRGB(140, 146, 170), acc = Color3.fromRGB(60, 120, 255), off = Color3.fromRGB(58, 62, 84),
-	}
-	local W, HEAD, BODY = 252, 30, 192
-	local function mk(cls, props, parent)
-		local o = Instance.new(cls)
-		for k, v in pairs(props) do o[k] = v end
-		o.Parent = parent
-		return o
-	end
-	local function round(o, r)
-		mk("UICorner", { CornerRadius = UDim.new(0, r) }, o)
-		return o
-	end
-	local gui = keep(mk("ScreenGui", { Name = "BLRAutoDribble", ResetOnSpawn = false, DisplayOrder = 40 }))
-	guiObj = gui
-	local panel = round(mk("Frame", {
-		Size = UDim2.fromOffset(W, S.collapsed and HEAD or HEAD + BODY), Position = UDim2.new(0, 12, 0.5, -90),
-		BackgroundColor3 = COL.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true }, gui), 12)
-	mk("UIStroke", { Color = COL.acc, Thickness = 1.5, Transparency = 0.4 }, panel)
-	local head = mk("Frame", { Size = UDim2.new(1, 0, 0, HEAD), BackgroundTransparency = 1, Active = true }, panel)
-	mk("TextLabel", { Text = "Auto Dribble", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = COL.txt,
-		TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -80, 1, 0) }, head)
-	local body = mk("Frame", { Position = UDim2.fromOffset(0, HEAD), Size = UDim2.new(1, 0, 0, BODY),
-		BackgroundTransparency = 1, Visible = not S.collapsed }, panel)
-
-	local function hbtn(text, x, cb)
-		local b = round(mk("TextButton", { Text = text, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = COL.mut,
-			BackgroundColor3 = COL.card, Size = UDim2.fromOffset(26, 22), Position = UDim2.new(1, x, 0, 4) }, head), 6)
-		keep(b.Activated:Connect(cb))
-		return b
-	end
-	local colBtn
-	local function applyCollapse()
-		body.Visible = not S.collapsed
-		panel.Size = UDim2.fromOffset(W, S.collapsed and HEAD or HEAD + BODY)
-		colBtn.Text = S.collapsed and "+" or "–"
-	end
-	colBtn = hbtn("–", -64, function()
-		S.collapsed = not S.collapsed
-		applyCollapse()
-		saveCfg()
-	end)
-	hbtn("✕", -34, function() unload() end)
-	applyCollapse()
-
-	local on, s0, p0 = false, nil, nil -- arrastrar con dedo o ratón
-	keep(head.InputBegan:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			on, s0, p0 = true, i.Position, panel.Position
-			local cn
-			cn = i.Changed:Connect(function()
-				if i.UserInputState == Enum.UserInputState.End then
-					cn:Disconnect()
-					on = false
-				end
-			end)
-		end
-	end))
-	keep(UIS.InputChanged:Connect(function(i)
-		if on and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-			local d = i.Position - s0
-			panel.Position = UDim2.new(p0.X.Scale, p0.X.Offset + d.X, p0.Y.Scale, p0.Y.Offset + d.Y)
-		end
-	end))
-
-	for i, row in ipairs(ROWS) do
-		local r = round(mk("Frame", { Size = UDim2.new(1, -12, 0, 28), Position = UDim2.fromOffset(6, 4 + (i - 1) * 34),
-			BackgroundColor3 = COL.card, BorderSizePixel = 0 }, body), 8)
-		mk("TextLabel", { Text = row.name, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = COL.txt,
-			TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(86, 28) }, r)
-		row.lbl = mk("TextLabel", { Text = "", Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = COL.mut,
-			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(98, 0), Size = UDim2.new(1, -150, 1, 0) }, r)
-		local sw = round(mk("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(38, 18),
-			Position = UDim2.new(1, -46, 0.5, -9), BackgroundColor3 = COL.off }, r), 9)
-		local knob = round(mk("Frame", { Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1),
-			BorderSizePixel = 0 }, sw), 7)
-		row.paint = function()
-			sw.BackgroundColor3 = S[row.key] and COL.acc or COL.off
-			knob.Position = UDim2.fromOffset(S[row.key] and 22 or 2, 2)
-		end
-		keep(sw.Activated:Connect(function() toggle(row) end))
-	end
-
-	local fy = 4 + #ROWS * 34
-	local rb = round(mk("TextButton", { Text = "Informe (copia al portapapeles)", Font = Enum.Font.GothamMedium,
-		TextSize = 12, TextColor3 = COL.txt, BackgroundColor3 = COL.card, Size = UDim2.new(1, -12, 0, 28),
-		Position = UDim2.fromOffset(6, fy) }, body), 8)
-	keep(rb.Activated:Connect(report))
-	local kid = mk("TextLabel", { Text = "", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = COL.txt,
-		TextXAlignment = Enum.TextXAlignment.Left, BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, fy + 34), Size = UDim2.new(1, -24, 0, 18) }, body)
-	local info = mk("TextLabel", { Text = "", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = COL.mut,
-		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-		BackgroundTransparency = 1, Position = UDim2.fromOffset(12, fy + 54), Size = UDim2.new(1, -24, 0, 30) }, body)
-
-	refresh = function()
-		for _, row in ipairs(ROWS) do
-			if row.paint then row.paint() end
-			local t = row.st()
-			if row.lbl and row.lbl.Text ~= t then row.lbl.Text = t end
-		end
-		kid.Text = "Riñones: " .. S.kidneys
-		local t = string.format("Remote %s · Animaciones %s · Dribbles %d",
-			(remote and remote.Parent) and "✓" or "✗", dribbles and "✓" or "✗", ST.fired)
-		if info.Text ~= t then info.Text = t end
-	end
-
-	local okp = guard("gui-parent", function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
-	if not okp or not gui.Parent then gui.Parent = L:WaitForChild("PlayerGui", 10) end
+hd.nostril, hd.eye, hd.pupil, hd.brow, hd.frill = {}, {}, {}, {}, {}
+for si = 1, 2 do
+    hd.nostril[si] = mk("Part", V3(0.2, 0.16, 0.22), COL.Fire, Enum.Material.Neon, "E")
+    hd.eye[si] = mk("Part", V3(0.44, 0.32, 0.56), COL.Eye, Enum.Material.Neon, "E")
+    hd.pupil[si] = mk("Part", V3(0.12, 0.3, 0.14), Color3.new(0, 0, 0))
+    hd.brow[si] = mk("WedgePart", V3(0.3, 0.3, 1.1), COL.Dark)
+    hd.frill[si] = {
+        mk("WedgePart", V3(0.12, 0.8, 1.4), COL.Dark),
+        mk("WedgePart", V3(0.12, 0.5, 0.9), COL.Dark),
+    }
 end
-guard("gui", buildGui)
-
-keep(UIS.InputBegan:Connect(function(i, gp)
-	if gp then return end
-	local k = i.KeyCode
-	if k == S.key then toggle(ROWS[1])
-	elseif k == S.rkey then toggle(ROWS[2])
-	elseif k == S.auraKey then toggle(ROWS[3])
-	elseif k == S.panelKey and guiObj then guiObj.Enabled = not guiObj.Enabled end
-end))
-
--- 12) DESCARGA Y ARRANQUE -------------------------------------------------------------------------
-unload = function()
-	if dead then return end
-	dead = true
-	RV.thief = nil
-	auraOff()
-	sweep(ctrash)
-	for _, t in pairs(tracks) do guard("limpieza", function() t:Stop() end) end
-	sweep(trash)
-	print("[AutoDribble] descargado")
+hd.crest = {}
+for k, d in ipairs({{0.98, 0.3, 0.5, 0.7}, {0.88, 1.0, 0.45, 0.7}, {0.72, 1.65, 0.4, 0.6}}) do
+    hd.crest[k] = {mk("WedgePart", V3(0.3, d[3], d[4]), COL.Dark), d[1], d[2]}
 end
-S.unload, S.stop, S.report = unload, unload, report
+local HP = {V3(0.62, 0.72, 0.35), V3(0.95, 1.25, 0.95), V3(1.15, 1.45, 1.85), V3(1.05, 1.25, 2.9)}
+local HW = {0.36, 0.28, 0.2}
+hd.horn = {}
+for si = 1, 2 do
+    local hn = {cyl = {}, ball = {}}
+    for k = 1, 3 do
+        local len = (HP[k + 1] - HP[k]).Magnitude
+        hn.cyl[k] = mk("Part", V3(len, HW[k], HW[k]), COL.Bone, nil, "C")
+        hn.ball[k] = mk("Part", V3(HW[k] * 1.05, HW[k] * 1.05, HW[k] * 1.05), COL.Bone, nil, "E")
+    end
+    hd.horn[si] = hn
+end
 
-keep(RunService.Heartbeat:Connect(function() guard("latido", onBeat) end))
-guard("render-previo", function() RunService:UnbindFromRenderStep("BLRChase") end)
-guard("render", function()
-	RunService:BindToRenderStep("BLRChase", Enum.RenderPriority.Input.Value + 1, function() guard("persecucion", chaseStep) end)
+local function newWing()
+    local w = {fing = {}, joint = {}, tri = {}}
+    w.upper = mk("Part", V3(3.0, 0.46, 0.46), COL.WingBone, nil, "C")
+    w.fore = mk("Part", V3(3.6, 0.36, 0.36), COL.WingBone, nil, "C")
+    local fl = {5.6, 5.2, 4.4}
+    for k = 1, 3 do
+        w.fing[k] = mk("Part", V3(fl[k], 0.22, 0.22), COL.WingBone, nil, "C")
+        w.joint[k] = mk("Part", V3(0.62 - 0.08 * k, 0.62 - 0.08 * k, 0.62 - 0.08 * k), COL.WingBone, nil, "E")
+    end
+    w.claw = mk("WedgePart", V3(0.2, 0.85, 0.6), COL.Bone)
+    for k = 1, 8 do
+        local col = k <= 2 and COL.Wing:Lerp(COL.Dark, 0.35) or COL.Wing
+        local a = mk("WedgePart", V3(0.1, 1, 1), col)
+        local b = mk("WedgePart", V3(0.1, 1, 1), col)
+        parts[a].Transparency = 0.1
+        parts[b].Transparency = 0.1
+        w.tri[k] = {a, b}
+    end
+    return w
+end
+local wingR, wingL = newWing(), newWing()
+
+local skull = parts[hd.skull]
+local mouthAtt = Instance.new("Attachment")
+mouthAtt.Position = V3(0, -0.45, -2.75) * SC
+mouthAtt.Parent = skull
+local K2 = SC * 2
+local fire = Instance.new("ParticleEmitter")
+fire.Texture = "rbxasset://textures/particles/fire_main.dds"
+fire.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 244, 190)),
+    ColorSequenceKeypoint.new(0.35, COL.Fire),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 20, 10)),
+})
+fire.Size = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 0.5 * K2),
+    NumberSequenceKeypoint.new(0.4, 1.8 * K2),
+    NumberSequenceKeypoint.new(1, 0.2 * K2),
+})
+fire.Transparency = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 0),
+    NumberSequenceKeypoint.new(0.7, 0.3),
+    NumberSequenceKeypoint.new(1, 1),
+})
+fire.LightEmission = 1
+fire.Lifetime = NumberRange.new(0.45, 0.8)
+fire.Speed = NumberRange.new(16 * K2, 26 * K2)
+fire.SpreadAngle = Vector2.new(9, 9)
+fire.Acceleration = V3(0, 6, 0)
+fire.Drag = 0.8
+fire.Rotation = NumberRange.new(0, 360)
+fire.RotSpeed = NumberRange.new(-120, 120)
+fire.EmissionDirection = Enum.NormalId.Front
+fire.Rate = 0
+fire.Parent = mouthAtt
+
+for si = 1, 2 do
+    local att = Instance.new("Attachment")
+    att.Parent = parts[hd.nostril[si]]
+    local em = Instance.new("ParticleEmitter")
+    em.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+    em.Color = ColorSequence.new(COL.Fire)
+    em.LightEmission = 1
+    em.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.18 * K2), NumberSequenceKeypoint.new(1, 0)})
+    em.Lifetime = NumberRange.new(0.8, 1.4)
+    em.Speed = NumberRange.new(1 * K2, 3 * K2)
+    em.SpreadAngle = Vector2.new(40, 40)
+    em.Acceleration = V3(0, 2, 0)
+    em.EmissionDirection = Enum.NormalId.Front
+    em.Rate = 4
+    em.Parent = att
+end
+
+local light = Instance.new("PointLight")
+light.Color = COL.Fire
+light.Range = 10
+light.Brightness = 0.7
+light.Parent = skull
+
+model.Parent = Workspace.CurrentCamera
+local camConn = Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    model.Parent = Workspace.CurrentCamera
 end)
-keep(function() RunService:UnbindFromRenderStep("BLRChase") end)
-keep(Players.PlayerRemoving:Connect(function(p) if p == RV.thief then rvClear() end end))
-keep(L.CharacterAdded:Connect(function(c) task.spawn(bind, c) end))
-if L.Character then task.spawn(bind, L.Character) end
-discover()
-refresh()
-print("[AutoDribble] listo · F7 dribble · F8 revenge · F9 aura · F10 panel · AutoDribbleSettings.report()")
+
+local function angDiff(a, b)
+    return ((a - b + PI) % (2 * PI)) - PI
+end
+
+local function solve(pts, rests, sp, kf, dt, fresh)
+    for i = 1, #rests do
+        local r = rests[i]
+        local p = fresh and r or pts[i]:Lerp(r, 1 - math.exp(-dt * kf(i)))
+        local d = p - pts[i - 1]
+        if d.Magnitude < 1e-4 then
+            d = r - pts[i - 1]
+        end
+        pts[i] = pts[i - 1] + d.Unit * sp
+    end
+end
+
+local function wingPts(fp, amp, bias)
+    local f = bias + amp * math.sin(fp)
+    local f2 = amp * 0.55 * math.sin(fp - 0.9)
+    local f3 = amp * 0.8 * math.sin(fp - 1.7)
+    local fold = 0.18 * (0.5 + 0.5 * math.sin(fp + 0.4))
+    local A = CF(1.55, 0.95, -1.1) * ANG(0, 0, f)
+    local U = A * ANG(0, 0.28, 0)
+    local Ep = U * CF(3.0, 0, 0)
+    local EF = Ep * ANG(0, -0.62 + fold, 0) * ANG(0, 0, f2)
+    local Wf = EF * CF(3.6, 0, 0)
+    local angs = {0.95 - fold * 1.2, 0.38 - fold * 0.6, -0.12 + fold * 0.2}
+    local lens = {5.6, 5.2, 4.4}
+    local F = {}
+    for k = 1, 3 do
+        local Fk = Wf * ANG(0, angs[k], 0) * ANG(0, 0, f3 * (0.6 + 0.2 * k))
+        F[k] = (Fk * CF(lens[k], 0, 0)).Position
+    end
+    return {S = A.Position, E = Ep.Position, W = Wf.Position, F = F}
+end
+
+local function poseWing(w, pts, side, R)
+    local function W(v)
+        return R * (V3(v.X * side, v.Y, v.Z) * SC)
+    end
+    local S, E, Wr = W(pts.S), W(pts.E), W(pts.W)
+    local F1, F2, F3 = W(pts.F[1]), W(pts.F[2]), W(pts.F[3])
+    local Ab = W(V3(1.1, 0.25, 2.3))
+    cyl(w.upper, S, E)
+    cyl(w.fore, E, Wr)
+    cyl(w.fing[1], Wr, F1)
+    cyl(w.fing[2], Wr, F2)
+    cyl(w.fing[3], Wr, F3)
+    cfs[w.joint[1]] = CF(S)
+    cfs[w.joint[2]] = CF(E)
+    cfs[w.joint[3]] = CF(Wr)
+    cfs[w.claw] = CFrame.lookAt(Wr, F1) * CF(0, 0.18 * SC, -0.45 * SC)
+    local M12 = ((F1 + F2) / 2):Lerp(Wr, 0.2)
+    local M23 = ((F2 + F3) / 2):Lerp(Wr, 0.2)
+    local M3b = ((F3 + Ab) / 2):Lerp(Wr, 0.15)
+    local T = {
+        {S, E, Ab}, {E, Wr, Ab},
+        {Wr, F1, M12}, {Wr, M12, F2}, {Wr, F2, M23}, {Wr, M23, F3}, {Wr, F3, M3b}, {Wr, M3b, Ab},
+    }
+    for k = 1, 8 do
+        local tr = T[k]
+        tri(w.tri[k][1], w.tri[k][2], tr[1], tr[2], tr[3])
+    end
+end
+
+local function poseLegs(R, fp)
+    for _, l in ipairs(legs) do
+        local sw = math.sin(fp * 0.5 + (l.fore and 0 or 1)) * 0.1
+        local a = (l.fore and 0.75 or -0.3) + sw
+        local kn = l.fore and -1.3 or 0.95
+        local hip = R * CF(l.hip * SC) * ANG(a, 0, 0)
+        cfs[l.up] = hip * CF(0, -0.8 * SC, 0)
+        local knee = hip * CF(0, -1.6 * SC, 0) * ANG(kn, 0, 0)
+        cfs[l.lo] = knee * CF(0, -0.7 * SC, 0)
+        local foot = knee * CF(0, -1.45 * SC, 0) * ANG(0.5, 0, 0)
+        cfs[l.ft] = foot
+        for c = 1, 3 do
+            cfs[l.cl[c]] = foot * CF((c - 2) * 0.3 * SC, 0.02 * SC, -0.58 * SC)
+        end
+    end
+end
+
+local sides = {1, -1}
+local function poseHead(headCF, open)
+    local function h(x, y, z)
+        return headCF * CF(x * SC, y * SC, z * SC)
+    end
+    cfs[hd.skull] = h(0, 0, 0)
+    cfs[hd.snout] = h(0, -0.22, -1.6)
+    cfs[hd.nose] = h(0, -0.12, -2.45)
+    cfs[hd.ridge] = h(0, 0.5, -1.0)
+    cfs[hd.palate] = h(0, -0.62, -1.55)
+    local jawCF = headCF * CF(0, -0.5 * SC, -0.35 * SC) * ANG(-open, 0, 0)
+    local function j(x, y, z)
+        return jawCF * CF(x * SC, y * SC, z * SC)
+    end
+    cfs[hd.jaw] = j(0, -0.12, -1.0)
+    cfs[hd.tongue] = j(0, 0.08, -1.0)
+    for _, d in ipairs(hd.upTeeth) do
+        cfs[d[1]] = h(d[2], d[3], d[4]) * ANG(PI, 0, 0)
+    end
+    for _, d in ipairs(hd.lowTeeth) do
+        cfs[d[1]] = j(d[2], d[3], d[4])
+    end
+    for si, s in ipairs(sides) do
+        cfs[hd.nostril[si]] = h(s * 0.27, 0.08, -2.72)
+        local e = h(s * 0.84, 0.3, -0.55) * ANG(0, -s * 0.4, 0)
+        cfs[hd.eye[si]] = e
+        cfs[hd.pupil[si]] = e * CF(0, 0, -0.2 * SC)
+        cfs[hd.brow[si]] = h(s * 0.8, 0.64, -0.5) * ANG(0, -s * 0.25, s * 0.3)
+        cfs[hd.frill[si][1]] = h(s * 1.0, -0.05, 0.6) * ANG(0, s * 0.55, 0)
+        cfs[hd.frill[si][2]] = h(s * 0.95, -0.45, 0.8) * ANG(0, s * 0.5, 0)
+        local hn = hd.horn[si]
+        local pw = {}
+        for k = 1, 4 do
+            pw[k] = headCF * (V3(HP[k].X * s, HP[k].Y, HP[k].Z) * SC)
+        end
+        for k = 1, 3 do
+            cyl(hn.cyl[k], pw[k], pw[k + 1])
+            cfs[hn.ball[k]] = CF(pw[k])
+        end
+    end
+    for _, d in ipairs(hd.crest) do
+        cfs[d[1]] = h(0, d[2], d[3])
+    end
+end
+
+local t, fp = 0, 0
+local pos, vel = nil, Vector3.zero
+local yaw, pitch, roll, ay, gl = 0, 0, 0, 0, 0
+local headDir = V3(0, 0, -1)
+local breathAt, firing = 4, false
+local neck, tail = {}, {}
+local warned = false
+
+local function step(dt)
+    dt = math.min(dt, 0.05)
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then
+        return
+    end
+    t += dt
+    local look = hrp.CFrame.LookVector
+    local hy = math.atan2(-look.X, -look.Z)
+    local fresh = false
+    if not pos then
+        ay, yaw = hy, hy
+        pos = hrp.Position + ANG(0, ay, 0) * OFFSET
+        fresh = true
+    end
+    ay += angDiff(hy, ay) * (1 - math.exp(-dt * 2.2))
+    local idle = V3(math.sin(t * 0.8) * 0.9, math.sin(t * 1.6) * 0.45, math.cos(t * 0.7) * 0.9)
+    local target = hrp.Position + ANG(0, ay, 0) * OFFSET + idle
+    if (target - pos).Magnitude > 90 then
+        pos = target
+        vel = Vector3.zero
+        fresh = true
+    end
+    vel += ((target - pos) * FOLLOW * FOLLOW - vel * 2 * FOLLOW) * dt
+    pos += vel * dt
+    local spd = vel.Magnitude
+
+    local fd = spd > 2.5 and vel / spd or look
+    local dyaw = math.atan2(-fd.X, -fd.Z)
+    local turn = angDiff(dyaw, yaw)
+    yaw += turn * (1 - math.exp(-dt * 3.2))
+    local dp = math.asin(math.clamp(fd.Y, -1, 1)) * 0.6 - math.clamp(spd / 70, 0, 0.25)
+    pitch += (dp - pitch) * (1 - math.exp(-dt * 3))
+    roll += (math.clamp(turn * 1.1, -0.65, 0.65) - roll) * (1 - math.exp(-dt * 3))
+
+    local glT = (vel.Y < -2 and spd > 8) and 1 or 0
+    gl += (glT - gl) * (1 - math.exp(-dt * 2))
+    fp += dt * (4.5 + math.clamp(spd, 0, 30) * 0.25 + (vel.Y > 3 and 2.5 or 0)) * (1 - 0.7 * gl)
+    local amp = 0.62 * (1 - 0.65 * gl)
+    local bias = 0.15 + 0.2 * gl
+
+    local R = CF(pos + V3(0, math.sin(t * 2.1) * 0.18, 0)) * ANG(0, yaw, 0) * ANG(pitch, 0, roll)
+    local up = R.UpVector
+    local function rel(x, y, z)
+        return R * CF(x * SC, y * SC, z * SC)
+    end
+
+    cfs[iChest] = rel(0, 0.12, -1.6)
+    cfs[iMid] = rel(0, 0, 0.2)
+    cfs[iHip] = rel(0, -0.05, 2.0)
+    cfs[iBelly] = rel(0, -0.85, 0.3)
+    for k = 1, #backSpikes do
+        local b = backSpikes[k]
+        cfs[b[1]] = rel(0, b[2], b[3])
+    end
+
+    local nrests = {}
+    for j = 1, NN do
+        local sway = math.sin(t * 1.4 - j * 0.6) * 0.14 * j
+        nrests[j] = R * (V3(sway, 0.6 + 0.55 * j - 0.04 * j * j, -2.3 - 0.62 * j) * SC)
+    end
+    neck[0] = R * (V3(0, 0.6, -2.3) * SC)
+    solve(neck, nrests, NSP * SC, function()
+        return 16
+    end, dt, fresh)
+    for j = 1, NN do
+        between(neckSeg[j], neck[j - 1], neck[j], up)
+        local w = neckW[j]
+        cfs[neckSpk[j]] = cfs[neckSeg[j]] * CF(0, (w * 0.5 + 0.05) * SC, 0.05 * SC)
+        cfs[neckBelly[j]] = cfs[neckSeg[j]] * CF(0, -w * 0.36 * SC, -0.02 * SC)
+    end
+
+    local hf = (neck[NN] - neck[NN - 1]).Unit
+    local want = hf * 0.6 + R.LookVector * 0.4
+    local toPlayer = hrp.Position + V3(0, 1.2, 0) - neck[NN]
+    if spd < 3 and toPlayer.Magnitude > 0.1 then
+        want = want.Unit * 0.45 + toPlayer.Unit * 0.55
+    end
+    want = want.Unit
+    if fresh then
+        headDir = want
+    end
+    headDir = headDir:Lerp(want, 1 - math.exp(-dt * 6))
+    if headDir.Magnitude < 1e-3 then
+        headDir = want
+    end
+    headDir = headDir.Unit
+    local headCF = CFrame.lookAt(neck[NN], neck[NN] + headDir, up)
+
+    local open = 0
+    if t >= breathAt then
+        local pr = (t - breathAt) / 1.7
+        if pr >= 1 then
+            breathAt = t + math.random(5, 9)
+        else
+            open = 0.62 * math.sin(PI * pr)
+        end
+    end
+    open += 0.035 + 0.03 * math.sin(t * 3.1)
+    local fireOn = open > 0.3
+    if fireOn ~= firing then
+        firing = fireOn
+        fire.Rate = fireOn and 260 or 0
+    end
+    light.Brightness = 0.7 + 0.2 * math.sin(t * 9) + (firing and 1.5 or 0)
+    poseHead(headCF, open)
+
+    local trests = {}
+    local spdF = 0.6 + 0.4 * math.min(spd / 12, 1)
+    for i = 1, TN do
+        local sway = math.sin(t * 2.3 - i * 0.55) * 0.045 * i ^ 1.2 * spdF
+        trests[i] = R * (V3(sway, -0.09 * i + 0.007 * i * i, 2.9 + TSP * i) * SC)
+    end
+    tail[0] = R * (V3(0, -0.1, 2.9) * SC)
+    solve(tail, trests, TSP * SC, function(i)
+        return 11 - i * 0.55
+    end, dt, fresh)
+    for i = 1, TN do
+        between(tailSeg[i], tail[i], tail[i - 1], up)
+        if tailSpk[i] then
+            cfs[tailSpk[i]] = cfs[tailSeg[i]] * CF(0, (tailW[i] * 0.46 + 0.08) * SC, 0.05 * SC)
+        end
+    end
+    local dirB = tail[TN] - tail[TN - 1]
+    dirB = dirB.Magnitude > 1e-4 and dirB.Unit or R.LookVector * -1
+    local rr = dirB:Cross(up)
+    rr = rr.Magnitude > 1e-3 and rr.Unit or R.RightVector
+    local A = tail[TN]
+    local B = A + dirB * 1.9 * SC
+    local Lp = A + dirB * 0.95 * SC - rr * 0.85 * SC
+    local Rp = A + dirB * 0.95 * SC + rr * 0.85 * SC
+    tri(tip[1], tip[2], A, Lp, Rp)
+    tri(tip[3], tip[4], Lp, B, Rp)
+
+    poseLegs(R, fp)
+
+    local pts = wingPts(fp, amp, bias)
+    poseWing(wingR, pts, 1, R)
+    poseWing(wingL, pts, -1, R)
+
+    Workspace:BulkMoveTo(parts, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+end
+
+local conn = RunService.RenderStepped:Connect(function(dt)
+    local ok, err = pcall(step, dt)
+    if not ok and not warned then
+        warned = true
+        warn("[Dragon] " .. tostring(err))
+    end
+end)
+
+local function Destroy()
+    if conn then
+        conn:Disconnect()
+        conn = nil
+    end
+    if camConn then
+        camConn:Disconnect()
+        camConn = nil
+    end
+    pcall(function()
+        model:Destroy()
+    end)
+    if env.DragonCompanion and env.DragonCompanion.Model == model then
+        env.DragonCompanion = nil
+    end
+end
+
+env.DragonCompanion = {Destroy = Destroy, Model = model}
